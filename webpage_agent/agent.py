@@ -12,6 +12,8 @@ from .terminal import UserAbort, UserIO
 from .tools import TOOL_DEFINITIONS, ToolExecutor
 
 NUDGE = "Continue using the tools. To ask the user something, use ask_user. When done, call finish."
+NOT_RUN = ("Not run: an earlier action in this turn changed the page or asked the user; element "
+           "numbers may have changed. Read the latest result and retry.")
 
 
 @dataclass
@@ -27,10 +29,11 @@ def build_request(messages: list[dict]) -> dict:
         "model": MODEL, "max_tokens": MAX_TOKENS,
         "system": [{"type": "text", "text": SYSTEM_PROMPT}],
         "tools": TOOL_DEFINITIONS, "messages": messages,
+        "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
         "thinking": {"type": "adaptive", "display": "updates"},
         "output_config": {"effort": EFFORT},
         "cache_control": {"type": "ephemeral"},
-        "betas": BETAS, "fallbacks": "default",
+        "betas": BETAS,
         "context_management": {"edits": [{
             "type": "clear_tool_uses_20250919",
             "trigger": {"type": "input_tokens", "value": 60000},
@@ -75,13 +78,13 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
             step_cost = estimate_cost(response.usage)
             ledger.add(step_cost)
             cost += step_cost
+            if response.stop_reason == "refusal":  # its partial content is not narrated
+                return done("refusal", "The model declined to continue this task.")
             for block in response.content:
                 t = getattr(block, "thinking", "") if block.type == "thinking" else \
                     getattr(block, "text", "") if block.type == "text" else ""
                 if t:
                     io.narrate(t)
-            if response.stop_reason == "refusal":
-                return done("refusal", "The model declined to continue this task.")
             messages.append({"role": "assistant", "content": response.content})
             uses = [b for b in response.content if b.type == "tool_use"]
             if not uses:
@@ -92,7 +95,12 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
                 continue
             nudged = False
             results = []
+            acted = False  # after any tool but read_page, element numbers may have changed
             for use in uses:
+                if acted:
+                    results.append({"type": "tool_result", "tool_use_id": use.id,
+                                    "content": NOT_RUN, "is_error": True})
+                    continue
                 if tool_calls >= max_steps:
                     return done("step_limit", f"Stopped after {max_steps} tool calls.")
                 outcome = executor.execute(use.name, use.input)
@@ -101,6 +109,7 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
                     return done("finished", outcome.content)
                 results.append({"type": "tool_result", "tool_use_id": use.id,
                                 "content": outcome.content, "is_error": outcome.is_error})
+                acted = use.name != "read_page"
             messages.append({"role": "user", "content": results})
     except UserAbort:
         return done("aborted", "Stopped by the user.")

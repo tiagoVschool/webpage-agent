@@ -1,11 +1,12 @@
 """Command-line entry point: python -m webpage_agent <start_url> ["goal"] [--headless]."""
 import argparse
+import sys
 
 from .agent import run_agent
 from .browser import Browser
 from .config import LEDGER_PATH, TOTAL_LIMIT_USD
 from .ledger import Ledger, LedgerError
-from .terminal import TerminalIO, UserAbort
+from .terminal import TerminalIO
 from .tools import ToolExecutor
 
 
@@ -19,6 +20,8 @@ def _totals_line(ledger: Ledger, run_cost: float | None = None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):  # page text may not fit the console's code page
+        sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="python -m webpage_agent")
     parser.add_argument("start_url")
     parser.add_argument("goal", nargs="?")
@@ -52,26 +55,34 @@ def main(argv: list[str] | None = None) -> int:
     try:
         try:
             browser.start(args.start_url)
-            executor = ToolExecutor(browser, io, args.start_url, goal)
-            result = run_agent(goal, args.start_url, executor, io, ledger)
-            print(result.summary)
-            print(f"Status: {result.status}")
-            print(_totals_line(ledger, result.cost_usd))
-            if not args.headless:
-                try:
-                    input("Press Enter to close the browser.")
-                except (EOFError, KeyboardInterrupt):
-                    pass
-        except KeyboardInterrupt:
-            print("\nInterrupted.")
-            print(_totals_line(ledger))
-            return 130
-        except UserAbort:
-            print("\nStopped by you.")
-            print(_totals_line(ledger))
-            return 130
+        except Exception as e:
+            reason = (str(e).strip().splitlines() or [type(e).__name__])[0]
+            print(f"Could not open {args.start_url}: {reason}. Is the demo server running? "
+                  "Start it with: python -m webpage_agent.demo_server")
+            return 2
+        executor = ToolExecutor(browser, io, args.start_url, goal)
+        result = run_agent(goal, args.start_url, executor, io, ledger)
+        print(result.summary)
+        print(f"Status: {result.status}")
+        print(_totals_line(ledger, result.cost_usd))
+        if not args.headless:
+            try:
+                input("Press Enter to close the browser.")
+            except (EOFError, KeyboardInterrupt):
+                pass
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+        print(_totals_line(ledger))
+        return 130
+    except Exception as e:
+        print(f"Error: {e}")
+        print(_totals_line(ledger))
+        return 1
     finally:
-        browser.close()
+        try:
+            browser.close()
+        except Exception:
+            pass
     return 0 if result.status == "finished" else 1
 
 

@@ -5,6 +5,7 @@ from webpage_agent.guards import (
     is_personal_field,
     is_purchase_step,
     is_sensitive_field,
+    looks_like_checkout,
     matches_purchase_words,
     user_supplied,
 )
@@ -58,6 +59,87 @@ def test_search_on_real_checkout_is_purchase():
     assert is_purchase_step("type", {"name": "Search products"}, REAL_CHECKOUT, press_enter=True)
 
 
+REAL_CART = {"url": "https://shop.example.com/cart", "title": "Cart", "heading": "Your cart"}
+BILLING = {"url": "https://shop.example.com/order/step3", "title": "Billing", "heading": ""}
+DEMO_PRODUCT = {"url": "http://127.0.0.1:8000/product.html?id=milk-2pct",
+                "title": "Product - Green Valley Farmers Market", "heading": "Hillside Dairy 2% Reduced Fat Milk"}
+
+
+def btn(name, text=None, **kw):
+    return {"tag": "button", "role": "button", "name": name, "text": name if text is None else text, **kw}
+
+
+def test_visible_text_and_label_count_as_purchase_words():
+    assert matches_purchase_words({"name": "Submit", "text": "Place your order"})
+    assert matches_purchase_words({"name": "", "label": "Pay now"})
+    assert not matches_purchase_words({"name": "Submit", "text": "Submit"})
+
+
+def test_aria_label_hiding_order_text_is_purchase():
+    el = btn("Submit", "Place your order")
+    assert is_purchase_step("click", el, REAL_CART)  # not a checkout page: caught by the text alone
+    assert is_purchase_step("click", el, CART)  # demo store too (there it asks to confirm)
+
+
+def test_payment_fields_make_a_checkout_page():
+    assert looks_like_checkout({**BILLING, "paymentFields": True})
+    assert not looks_like_checkout({**BILLING, "paymentFields": False})
+
+
+def test_submit_on_billing_page_with_payment_fields_is_purchase():
+    el = btn("Continue", isSubmit=True)
+    assert is_purchase_step("click", el, {**BILLING, "paymentFields": True})
+    assert not is_purchase_step("click", el, BILLING)
+
+
+FINAL_STEP_CONTROLS = [
+    btn("Purchase"), btn("Buy"), btn("Order"), btn("Submit"), btn("Confirm"), btn("Complete"),
+    btn("Finish"), btn("Next", "Confirm"),
+    {"tag": "input", "role": "button", "type": "button", "name": "Submit", "text": ""},
+    {"tag": "input", "role": "button", "type": "image", "name": "Order", "text": ""},
+    {"tag": "a", "role": "link", "href": "#", "name": "Complete", "text": "Complete"},
+    {"tag": "a", "role": "link", "href": "", "name": "Purchase", "text": "Purchase"},
+    {"tag": "a", "role": "link", "href": "javascript:void(0)", "name": "Buy", "text": "Buy"},
+]
+
+
+@pytest.mark.parametrize("el", FINAL_STEP_CONTROLS, ids=lambda e: f'{e["tag"]}-{e["name"]}')
+def test_final_step_button_on_real_checkout_is_purchase(el):
+    assert is_purchase_step("click", el, REAL_CHECKOUT)
+    assert not is_purchase_step("click", el, DEMO_CHECKOUT)  # rule (c) is for real sites only
+    assert not is_purchase_step("click", el, REAL_CART)  # and only on checkout pages
+
+
+@pytest.mark.parametrize("el", [
+    btn("Continue"), btn("Add to cart"), btn("Apply coupon"),
+    {"tag": "a", "role": "link", "href": "/orders", "name": "Your orders", "text": "Your orders"},
+    {"tag": "a", "role": "link", "href": "cart.html", "name": "Back to cart", "text": "Back to cart"}])
+def test_other_controls_on_real_checkout_are_not_purchase(el):
+    assert not is_purchase_step("click", el, REAL_CHECKOUT)
+
+
+def test_select_on_checkout():
+    el = {"tag": "select", "role": "combobox", "name": "Delivery", "text": "Standard"}
+    assert is_purchase_step("select", el, REAL_CHECKOUT)
+    assert is_purchase_step("select", el, {**BILLING, "paymentFields": True})
+    assert not is_purchase_step("select", el, DEMO_CHECKOUT)
+    assert not is_purchase_step("select", el, REAL_CART)
+
+
+def test_demo_store_cart_steps_are_not_purchase():
+    add = btn("Add to cart")
+    size = {"tag": "select", "role": "combobox", "name": "Size", "text": "Half-gallon — $3.99",
+            "label": "Size", "value": "Half-gallon"}
+    proceed = {"tag": "a", "role": "link", "href": "checkout.html", "name": "Proceed to checkout",
+               "text": "Proceed to checkout"}
+    assert not is_purchase_step("click", add, DEMO_PRODUCT)
+    assert not is_purchase_step("select", size, DEMO_PRODUCT)
+    assert not is_purchase_step("click", proceed, CART)
+    for page in (DEMO_CHECKOUT, REAL_CHECKOUT):
+        assert not is_purchase_step("click", add, page)
+        assert not is_purchase_step("click", proceed, page)
+
+
 @pytest.mark.parametrize("element,expected", [
     ({"type": "password"}, True), ({"autocomplete": "cc-number"}, True), ({"label": "Card number"}, True),
     ({"label": "CVV"}, True), ({"label": "Search products"}, False), ({"label": "Email"}, False)])
@@ -67,7 +149,8 @@ def test_sensitive_field(element, expected):
 
 @pytest.mark.parametrize("element,expected", [
     ({"type": "email"}, True), ({"autocomplete": "street-address"}, True), ({"label": "Phone"}, True),
-    ({"label": "Search products"}, False), ({"label": "Quantity"}, False)])
+    ({"label": "Search products"}, False), ({"label": "Quantity"}, False),
+    ({"name": "Email"}, True), ({"name": "Search products"}, False), ({"name": "Quantity"}, False)])
 def test_personal_field(element, expected):
     assert is_personal_field(element) is expected
 

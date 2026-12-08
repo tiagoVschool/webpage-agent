@@ -1,4 +1,9 @@
-"""Playwright driver: a visible Chromium window plus the injected page_tools.js."""
+"""Playwright driver: a visible Chromium window plus the injected page_tools.js.
+
+Page reads and actions raise playwright.sync_api.Error when the page navigates or closes under
+them (the tool executor maps that to a tool error, or to UserAbort when the browser is closed).
+"""
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
@@ -44,7 +49,7 @@ class Browser:
 
     @property
     def url(self) -> str:
-        return self._page.url
+        return self._page.url if self._page else ""
 
     def _settle(self) -> None:
         self._page.wait_for_timeout(150)  # let a scheduled click/submit start navigating
@@ -57,20 +62,26 @@ class Browser:
     def _js(self, method: str, *args):
         return self._page.evaluate("([m, a]) => window.__agent[m](...a)", [method, list(args)])
 
-    def _act(self, method: str, *args) -> None:
+    def _obj(self, method: str, *args) -> dict:
         result = self._js(method, *args)
+        if not isinstance(result, dict):
+            raise PlaywrightError(f"the page did not answer {method}; it may have changed")
+        return result
+
+    def _act(self, method: str, *args) -> None:
+        result = self._obj(method, *args)
         if not result.get("ok"):
             raise BrowserActionError(result.get("error", "action failed"))
         self._settle()
 
     def snapshot(self, max_chars: int = MAX_SNAPSHOT_CHARS) -> str:
-        return self._js("snapshot", max_chars)["text"]
+        return self._obj("snapshot", max_chars)["text"]
 
     def describe(self, element_id: int) -> dict | None:
         return self._js("describe", element_id)
 
     def page_info(self) -> dict:
-        return self._js("pageInfo")
+        return self._obj("pageInfo")
 
     def click(self, element_id: int) -> None:
         if not self.headless:

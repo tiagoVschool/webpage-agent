@@ -58,16 +58,70 @@ def test_truncation_and_scroll(browser, demo_url):
     browser.go_to("data:text/html," + quote(f"<h1>Long</h1>{links}"))
     snap = browser.snapshot(max_chars=2000)
     assert len(snap) <= 2100 and snap.rstrip().endswith("(more below — use scroll down)")
-    assert 'link "Item 0"' in snap
+    assert 'link "Item 0"' in snap and "more above" not in snap
     browser.scroll("down")
-    assert 'link "Item 0"' not in browser.snapshot(max_chars=2000)
+    snap = browser.snapshot(max_chars=2000)
+    assert 'link "Item 0"' not in snap
+    assert snap.splitlines()[2:4] == ["", "… (more above — use scroll up)"]
+    browser.scroll("up")
+    assert "more above" not in browser.snapshot(max_chars=2000)
+
+
+def test_highlight_scrolls_element_into_view(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    links = "".join(f'<p><a href="#{i}">Item {i}</a></p>' for i in range(400))
+    browser.go_to("data:text/html," + quote(f"<h1>Long</h1>{links}"))
+    n = find_id(browser.snapshot(max_chars=100_000), 'link "Item 399"')
+    browser._js("highlight", n, 10)
+    assert 'link "Item 399"' in browser.snapshot(max_chars=2000)
 
 
 def test_describe_reports_element_info(browser, demo_url):
     browser.start(f"{demo_url}/checkout.html")
     info = browser.describe(find_id(browser.snapshot(), 'button "Place order"'))
-    assert info["tag"] == "button" and info["name"] == "Place order"
+    assert info["tag"] == "button" and info["name"] == "Place order" and info["text"] == "Place order"
     assert browser.page_info()["heading"] == "Checkout"
+    assert browser.page_info()["paymentFields"] is False
+
+
+def test_describe_reports_visible_text_and_href(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    html = ('<button aria-label="Submit">Place   your\n order</button><a href="#">Complete</a>'
+            '<a href="/orders">Orders</a><a href="javascript:void(0)">Buy</a>'
+            '<select aria-label="Ship"><option>Pay later</option><option selected>Standard</option></select>'
+            f'<button>{"x" * 300}</button>')
+    browser.go_to("data:text/html," + quote(html))
+    snap = browser.snapshot()
+    info = browser.describe(find_id(snap, 'button "Submit"'))
+    assert info["name"] == "Submit" and info["text"] == "Place your order" and info["href"] == ""
+    assert browser.describe(find_id(snap, 'link "Complete"'))["href"] == "#"
+    assert browser.describe(find_id(snap, 'link "Orders"'))["href"] == "/orders"
+    assert browser.describe(find_id(snap, 'link "Buy"'))["href"] == "javascript:void(0)"
+    assert browser.describe(find_id(snap, 'combobox "Ship"'))["text"] == "Standard"
+    assert len(browser.describe(find_id(snap, 'button "xxx'))["text"]) == 200
+
+
+PAYMENT_FIELD_PAGES = [
+    ('<input autocomplete="cc-number">', True),
+    ("<label>Expiry date <input></label>", True),
+    ('<input placeholder="Security code">', True),
+    ('<input name="cardnumber">', True),
+    ('<input id="cvv">', True),
+    ('<input aria-label="Credit card">', True),
+    ('<iframe title="Secure card payment input frame"></iframe>', True),
+    ('<iframe src="about:blank#stripe"></iframe>', True),
+    ('<iframe title="Secure payment input frame" style="display:none"></iframe>', False),
+    ('<input type="hidden" autocomplete="cc-number">', False),
+    ('<input autocomplete="cc-number" style="display:none">', False),
+    ('<label>Email <input type="email"></label><input aria-label="Search">', False),
+]
+
+
+def test_page_info_reports_payment_fields(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    for html, expected in PAYMENT_FIELD_PAGES:
+        browser.go_to("data:text/html," + quote(f"<h1>Billing</h1>{html}"))
+        assert browser.page_info()["paymentFields"] is expected, html
 
 
 def test_label_wrapped_inputs_use_label_text(browser, demo_url):

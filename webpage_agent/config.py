@@ -15,7 +15,6 @@ DEMO_HOSTS = frozenset({"localhost", "127.0.0.1"})
 BETAS = [
     "context-management-2025-06-27",
     "thinking-display-updates-2026-08-18",
-    "server-side-fallback-2026-07-01",
 ]
 
 MAX_SNAPSHOT_CHARS = 8000

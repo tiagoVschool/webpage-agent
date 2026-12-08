@@ -43,12 +43,23 @@ Terminal 2:
 .venv\Scripts\python -m webpage_agent http://127.0.0.1:8000 "find 2% milk and buy a gallon"
 ```
 
-The goal is optional; if you leave it out you are asked for it. Add `--headless` to run without a visible window. When a run ends you see a summary, its status, the cost of the run, and the running total.
+The goal is optional; if you leave it out you are asked for it. Add `--headless` to run without a visible window; it also skips the "Press Enter to close the browser" pause at the end. When a run ends you see a summary, its status, the cost of the run, and the running total.
 
 ## What the guards do
 
+A **checkout page** is one whose URL, title or main heading mentions checkout, check-out, payment, review order or place order; or that shows a card field (an autocomplete starting with `cc-`, or a label, name, id or placeholder mentioning card number, credit card, cc-num, expiry, CVV, CVC, CSC or security code); or that shows an iframe whose address or title contains stripe, braintree, adyen, paypal, card or payment.
+
+A **purchase step** is any of:
+
+1. clicking, typing into or choosing from an element whose name, visible text, label, value or title has purchase words: place (your) order, order now, pay (now), buy now, purchase now, submit / confirm / complete / finish (your) order / purchase / payment / checkout, confirm and pay, checkout and pay, make (a) payment;
+2. submitting a form on a checkout page: clicking a submit button, or typing with Enter (search boxes and search buttons on localhost / 127.0.0.1 are exempt);
+3. clicking an element with no readable name on a checkout page;
+4. on sites other than localhost / 127.0.0.1, on a checkout page: clicking a button, or a link that goes nowhere (`#`, empty or `javascript:`), whose name or text has buy, purchase, order, submit, confirm, complete, finish or pay; or choosing any dropdown option.
+
+What happens then:
+
 - **Demo store (localhost / 127.0.0.1):** a purchase step asks `[y/N]` in the terminal before it happens.
-- **Any other site:** the agent never performs the final purchase step (including any form submission on a checkout or payment page). It stops and you finish in the browser.
+- **Any other site:** the agent never performs a purchase step. It is blocked, the agent summarizes the cart and total, and you finish in the browser.
 - **Sensitive data:** card numbers, passwords and ID numbers are never typed by the agent. It pauses and you type them yourself.
 - **Personal details:** name, address, email and phone are typed only if you gave them during the run (whole-word match).
 - **Navigation:** `go_to` stays on the starting site.
@@ -57,7 +68,7 @@ The goal is optional; if you leave it out you are asked for it. Add `--headless`
 
 Defined in `webpage_agent/config.py`:
 
-- `MAX_STEPS = 40` model steps per run
+- `MAX_STEPS = 40` tool calls per run
 - `RUN_LIMIT_USD = 1.50` per run
 - `TOTAL_LIMIT_USD = 20.00` across all runs
 

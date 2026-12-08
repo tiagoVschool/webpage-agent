@@ -1,13 +1,19 @@
 """Claude tool definitions and the executor that applies the safety guards."""
+import inspect
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
+
 from webpage_agent import guards
 from webpage_agent.browser import Browser, BrowserActionError
-from webpage_agent.terminal import UserIO
+from webpage_agent.terminal import UserAbort, UserIO
 
 
 def wrap_snapshot(text: str) -> str:
+    # Page text must not be able to close (or reopen) the wrapper.
+    text = re.sub(r"<(/?)page_snapshot", r"<\1_page_snapshot", text, flags=re.I)
     return f"<page_snapshot>\n{text}\n</page_snapshot>"
 
 
@@ -81,13 +87,31 @@ _BLOCKED_SENSITIVE = ("Blocked: this field asks for payment details, a password 
                       "Call wait_for_user and ask the user to fill it in themselves.")
 _BLOCKED_PERSONAL = ("Blocked: only type personal details the user gave you in this run. "
                      "Ask the user with ask_user first.")
+_TEXT_INPUT_TYPES = {"", "text", "search", "email", "tel", "url", "password", "number"}
+
+
+def _is_text_entry(el: dict) -> bool:
+    tag, kind = str(el.get("tag") or ""), str(el.get("type") or "").lower()
+    if tag == "textarea":
+        return True
+    if tag == "input":
+        return kind in _TEXT_INPUT_TYPES
+    return el.get("role") in ("textbox", "searchbox")  # e.g. contenteditable with a textbox role
+
+
+def _first_line(e: Exception) -> str:
+    lines = str(e).strip().splitlines()
+    return lines[0].rstrip(".") if lines else type(e).__name__
 
 
 class ToolExecutor:
     def __init__(self, browser: Browser, io: UserIO, start_url: str, goal: str):
         self.browser = browser
         self.io = io
-        self.start_netloc = urlsplit(start_url).netloc
+        # The page actually opened (after any redirect); the start URL if there is none yet.
+        current = urlsplit(browser.url or "")
+        ok = current.scheme in ("http", "https") and current.netloc
+        self.start_netloc = current.netloc if ok else urlsplit(start_url).netloc
         self.user_supplied: list[str] = [goal]
 
     def _snap(self) -> ToolOutcome:
@@ -109,10 +133,20 @@ class ToolExecutor:
         handler = getattr(self, f"_do_{name}", None) if name in _NAMES else None
         if handler is None:
             return ToolOutcome(f"Error: unknown tool {name}.", is_error=True)
+        try:  # malformed or truncated input: missing, extra or non-keyword arguments
+            inspect.signature(handler).bind(**tool_input)
+        except TypeError:
+            return ToolOutcome(f"Error: invalid input for {name}. Call the tool again with all "
+                               "required fields.", is_error=True)
         try:
             return handler(**tool_input)
         except BrowserActionError as e:
             return ToolOutcome(f"Error: {e}. Call read_page to see the current page.", is_error=True)
+        except PlaywrightError as e:
+            if "closed" in str(e).lower():  # the user closed the browser window
+                raise UserAbort() from e
+            return ToolOutcome(f"Error: {_first_line(e)}. Call read_page to see the current page.",
+                               is_error=True)
 
     def _do_read_page(self) -> ToolOutcome:
         return self._snap()
@@ -130,6 +164,8 @@ class ToolExecutor:
         el = self.browser.describe(element_id)
         if el is None:
             return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if not _is_text_entry(el):
+            return ToolOutcome(f"Error: element {element_id} is not a text field.", is_error=True)
         if guards.is_sensitive_field(el):
             return ToolOutcome(_BLOCKED_SENSITIVE)
         if guards.is_personal_field(el) and not guards.user_supplied(text, self.user_supplied):
@@ -140,8 +176,11 @@ class ToolExecutor:
         return self._snap()
 
     def _do_select_option(self, element_id: int, option: str) -> ToolOutcome:
-        if self.browser.describe(element_id) is None:
+        el = self.browser.describe(element_id)
+        if el is None:
             return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if (blocked := self._purchase_guard(el, False, "select")) is not None:
+            return blocked
         self.browser.select_option(element_id, option)
         return self._snap()
 

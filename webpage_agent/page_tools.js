@@ -7,6 +7,10 @@
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "IFRAME", "SVG", "CANVAS"]);
   const ROLE_ATTRS = new Set(["button", "link", "checkbox", "radio", "tab", "menuitem", "switch", "textbox", "searchbox", "combobox", "option", "slider", "spinbutton"]);
   const MORE = "… (more below — use scroll down)";
+  const MORE_ABOVE = "… (more above — use scroll up)";
+  // Card part of the Python sensitive-field regex (guards._SENSITIVE_RE).
+  const CARD_RE = /card ?number|credit ?card|cc-?num|expir|\bcvv\b|\bcvc\b|\bcsc\b|security code/i;
+  const PAY_FRAME_RE = /stripe|braintree|adyen|paypal|card|payment/i;
 
   const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
   const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
@@ -115,14 +119,17 @@
   }
 
   // Walk the DOM in order, producing items: {kind: "el"|"heading"|"text", el, text, level}.
-  // Anything entirely above the viewport top is dropped, so a snapshot starts at the scroll position.
+  // Anything entirely above the viewport top is dropped, so a snapshot starts at the scroll position;
+  // `above` records whether anything was dropped that way.
   function collect() {
     const items = [];
+    let above = false;
     let buf = [];
     let bufBottom = -Infinity;
     const flush = () => {
       const t = norm(buf.join(" "));
       if (t && bufBottom > 0) items.push({ kind: "text", text: t });
+      else if (t) above = true;
       buf = [];
       bufBottom = -Infinity;
     };
@@ -146,7 +153,10 @@
       if (isInteractive(el)) {
         flush();
         const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && r.bottom > 0) items.push({ kind: "el", el });
+        if (r.width > 0 && r.height > 0) {
+          if (r.bottom > 0) items.push({ kind: "el", el });
+          else above = true;
+        }
         return;
       }
       const m = /^H([1-3])$/.exec(el.tagName);
@@ -154,7 +164,10 @@
         flush();
         const t = norm(el.innerText || el.textContent);
         const r = el.getBoundingClientRect();
-        if (t && r.width > 0 && r.height > 0 && r.bottom > 0) items.push({ kind: "heading", text: t, level: +m[1] });
+        if (t && r.width > 0 && r.height > 0) {
+          if (r.bottom > 0) items.push({ kind: "heading", text: t, level: +m[1] });
+          else above = true;
+        }
         return;
       }
       if (!inline) flush();
@@ -162,7 +175,7 @@
       if (!inline) flush();
     };
     if (document.body) walk(document.body);
-    return items;
+    return { items, above };
   }
 
   function snapshot(maxChars) {
@@ -171,9 +184,11 @@
     const url = location.href;
     const title = document.title;
     let out = "URL: " + clip(url, 300) + "\nTitle: " + clip(title, 200) + "\n\n";
+    const { items, above } = collect();
+    if (above && window.scrollY > 0) out += MORE_ABOVE + "\n";
     let n = 0;
     let truncated = false;
-    for (const it of collect()) {
+    for (const it of items) {
       let text;
       if (it.kind === "heading") text = "#".repeat(it.level) + " " + it.text;
       else if (it.kind === "text") text = it.text;
@@ -196,6 +211,15 @@
     return { text: out, url, title };
   }
 
+  // Visible text of the element; for a dropdown, the selected option (a closed list shows only that).
+  function textOf(el) {
+    if (el.tagName === "SELECT") {
+      const sel = el.selectedOptions[0];
+      return clip(norm(sel ? sel.text : ""), 200);
+    }
+    return clip(norm(el.innerText || ""), 200);
+  }
+
   function describe(id) {
     const el = byId(id);
     if (!el) return null;
@@ -204,10 +228,13 @@
     const hasForm = !!(el.form || el.closest("form"));
     const submitBtn = tag === "button" && (type === "submit" || type === "") && hasForm;
     const submitInput = tag === "input" && (type === "submit" || type === "image");
+    const role = roleOf(el);
     return {
       tag,
-      role: roleOf(el),
+      role,
       name: nameOf(el),
+      text: textOf(el),
+      href: tag === "a" || role === "link" ? el.getAttribute("href") || "" : "",
       type,
       value: typeof el.value === "string" ? el.value : "",
       title: el.getAttribute("title") || "",
@@ -222,6 +249,21 @@
     };
   }
 
+  // True when a visible form control, or a visible embedded payment frame, asks for card details.
+  function hasPaymentFields() {
+    for (const el of document.querySelectorAll("input,select,textarea")) {
+      if (!visible(el)) continue;
+      if ((el.getAttribute("autocomplete") || "").trim().toLowerCase().startsWith("cc-")) return true;
+      const texts = [labelText(el), nameOf(el), el.getAttribute("name"), el.getAttribute("id"), el.getAttribute("placeholder")];
+      if (texts.some((t) => t && CARD_RE.test(t))) return true;
+    }
+    for (const f of document.querySelectorAll("iframe")) {
+      if (!visible(f)) continue;
+      if (PAY_FRAME_RE.test(f.getAttribute("src") || "") || PAY_FRAME_RE.test(f.getAttribute("title") || "")) return true;
+    }
+    return false;
+  }
+
   function pageInfo() {
     let heading = "";
     for (const h of document.querySelectorAll("h1")) {
@@ -230,7 +272,7 @@
         break;
       }
     }
-    return { url: location.href, title: document.title, heading };
+    return { url: location.href, title: document.title, heading, paymentFields: hasPaymentFields() };
   }
 
   function click(id) {
@@ -296,6 +338,7 @@
   function highlight(id, ms) {
     const el = byId(id);
     if (!el) return;
+    el.scrollIntoView({ block: "center", inline: "nearest" });
     const prev = [el.style.outline, el.style.outlineOffset];
     el.style.outline = "3px solid #e11d48";
     el.style.outlineOffset = "2px";

@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from webpage_agent import __main__ as cli
@@ -10,10 +12,11 @@ class FakeBrowser:
     def __init__(self, *a, **k):
         self.closed = False
         self.started = None
+        self.url = ""
         FakeBrowser.instances.append(self)
 
     def start(self, url):
-        self.started = url
+        self.started = self.url = url
 
     def close(self):
         self.closed = True
@@ -59,6 +62,7 @@ def test_runs_and_reports_cost(tmp_path, monkeypatch, capsys, fake_browser):
     assert "Ordered." in out and "This run cost about $0.42" in out
     assert "Total so far" in out
     assert fake_browser.instances[0].closed
+    assert sys.stdout.errors == "replace"  # unprintable page text can't crash the run
 
 
 def test_unfinished_run_returns_1(tmp_path, monkeypatch, capsys, fake_browser):
@@ -78,6 +82,40 @@ def test_ctrl_c_exits_cleanly(tmp_path, monkeypatch, capsys, fake_browser):
     assert cli.main(["http://127.0.0.1:8000", "buy milk", "--headless"]) == 130
     assert fake_browser.instances[0].closed
     assert "Total so far" in capsys.readouterr().out
+
+
+def test_browser_start_failure(tmp_path, monkeypatch, capsys, fake_browser):
+    ledger_at(tmp_path, monkeypatch)
+
+    def refused(self, url):
+        raise RuntimeError(f"Page.goto: net::ERR_CONNECTION_REFUSED at {url}/\nCall log:\n  - navigating")
+
+    monkeypatch.setattr(FakeBrowser, "start", refused)
+    monkeypatch.setattr(cli, "run_agent", lambda *a, **k: pytest.fail("must not run"))
+    assert cli.main(["http://127.0.0.1:8000", "buy milk", "--headless"]) == 2
+    out = capsys.readouterr().out
+    assert out.strip() == ("Could not open http://127.0.0.1:8000: Page.goto: net::ERR_CONNECTION_REFUSED "
+                           "at http://127.0.0.1:8000/. Is the demo server running? Start it with: "
+                           "python -m webpage_agent.demo_server")
+    assert fake_browser.instances[0].closed
+
+
+def test_unexpected_error_prints_totals(tmp_path, monkeypatch, capsys, fake_browser):
+    ledger_at(tmp_path, monkeypatch, '{"total_usd": 1.25}')
+
+    def boom(*a, **k):
+        raise RuntimeError("kaboom")
+
+    def close_fails(self):
+        self.closed = True
+        raise RuntimeError("browser already gone")
+
+    monkeypatch.setattr(cli, "run_agent", boom)
+    monkeypatch.setattr(FakeBrowser, "close", close_fails)
+    assert cli.main(["http://127.0.0.1:8000", "buy milk", "--headless"]) == 1
+    out = capsys.readouterr().out
+    assert "Error: kaboom" in out and "Total so far: $1.25 of the $20.00 app limit." in out
+    assert fake_browser.instances[0].closed
 
 
 def test_goal_prompt_eof_exits_cleanly(tmp_path, monkeypatch, fake_browser):

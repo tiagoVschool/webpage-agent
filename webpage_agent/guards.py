@@ -12,6 +12,8 @@ _PURCHASE_RE = re.compile(
     re.I,
 )
 _CHECKOUT_RE = re.compile(r"checkout|check-out|payment|review (your )?order|place (your )?order", re.I)
+# Words on a button that, on a real site's checkout page, may well complete the purchase.
+_FINAL_BUTTON_RE = re.compile(r"\b(buy|purchase|order|submit|confirm|complete|finish|pay)\b", re.I)
 _SENSITIVE_RE = re.compile(
     r"card ?number|credit ?card|cc-?num|expir|\bcvv\b|\bcvc\b|\bcsc\b|security code"
     r"|password|passcode|\bssn\b|social security|passport|driver'?s? licen[cs]e"
@@ -41,11 +43,25 @@ def is_demo_host(url: str) -> bool:
 
 
 def looks_like_checkout(page: dict) -> bool:
+    if page.get("paymentFields"):
+        return True
     return any(_CHECKOUT_RE.search(_s(page, k)) for k in ("url", "title", "heading"))
 
 
 def matches_purchase_words(element: dict) -> bool:
-    return any(_PURCHASE_RE.search(_s(element, k)) for k in ("name", "value", "title"))
+    return any(_PURCHASE_RE.search(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
+
+
+def _is_button_like(element: dict) -> bool:
+    role, tag = _s(element, "role").lower(), _s(element, "tag").lower()
+    if role == "button":
+        return True
+    if tag == "input" and _s(element, "type").lower() in {"submit", "image", "button"}:
+        return True
+    if tag == "a" or role == "link":
+        href = _s(element, "href").strip().lower()
+        return href in ("", "#") or href.startswith("javascript:")
+    return False
 
 
 def _is_search_control(element: dict) -> bool:
@@ -55,18 +71,26 @@ def _is_search_control(element: dict) -> bool:
 
 
 def is_purchase_step(
-    action: Literal["click", "type"], element: dict, page: dict, press_enter: bool = False
+    action: Literal["click", "type", "select"], element: dict, page: dict, press_enter: bool = False
 ) -> bool:
     if matches_purchase_words(element):
         return True
     checkout = looks_like_checkout(page)
+    demo = is_demo_host(_s(page, "url"))
     submits = (action == "click" and bool(element.get("isSubmit"))) or (
         action == "type" and press_enter
     )
-    exempt = is_demo_host(_s(page, "url")) and _is_search_control(element)
+    exempt = demo and _is_search_control(element)
     if submits and checkout and not exempt:
         return True
-    return action == "click" and checkout and not _s(element, "name").strip()
+    if action == "click" and checkout and not _s(element, "name").strip():
+        return True
+    if checkout and not demo:  # real-site checkout: final-step buttons and any option change
+        if action == "select":
+            return True
+        if action == "click" and _is_button_like(element):
+            return any(_FINAL_BUTTON_RE.search(_s(element, k)) for k in ("name", "text"))
+    return False
 
 
 def _text_fields(element: dict) -> list[str]:
@@ -87,7 +111,7 @@ def is_personal_field(element: dict) -> bool:
         return True
     if _s(element, "autocomplete").lower() in _PERSONAL_AUTOCOMPLETE:
         return True
-    return any(_PERSONAL_RE.search(t) for t in _text_fields(element)[:4])
+    return any(_PERSONAL_RE.search(t) for t in _text_fields(element))
 
 
 _PUNCT = ".,;:!?()[]{}\"'"
