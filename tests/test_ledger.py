@@ -36,7 +36,8 @@ def test_add_persists(tmp_path):
 
 
 @pytest.mark.parametrize("content", ["not json", "{}", '{"total_usd": -1}',
-                                     '{"total_usd": "x"}', '{"total_usd": true}'])
+                                     '{"total_usd": "x"}', '{"total_usd": true}',
+                                     '{"total_usd": NaN}', '{"total_usd": Infinity}'])
 def test_bad_ledger_raises(tmp_path, content):
     p = tmp_path / "usage.json"
     p.write_text(content)
@@ -44,3 +45,15 @@ def test_bad_ledger_raises(tmp_path, content):
         Ledger(p).total()
     with pytest.raises(LedgerError, match="usage.json"):
         Ledger(p).add(0.1)
+
+
+@pytest.mark.parametrize("amount", [float("nan"), float("inf"), -1])
+def test_add_rejects_invalid_amount(tmp_path, amount):
+    p = tmp_path / "usage.json"
+    ledger = Ledger(p)
+    ledger.add(0.5)
+    before = p.read_text()
+    with pytest.raises(LedgerError):
+        ledger.add(amount)
+    assert p.read_text() == before
+    assert Ledger(p).total() == pytest.approx(0.5)
