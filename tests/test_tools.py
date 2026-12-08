@@ -155,18 +155,35 @@ def test_unknown_tool(browser, demo_url):
 class StubBrowser:
     """Browser stand-in for executor tests that need no page."""
 
-    def __init__(self, url="http://127.0.0.1:8000/index.html", error=None):
+    def __init__(self, url="http://127.0.0.1:8000/index.html", error=None, open_=True,
+                 element=None, info=None):
         self.url, self.error, self.described = url, error, []
+        self.open_, self.element, self.info = open_, element, info or {}
 
     def describe(self, element_id):
         self.described.append(element_id)
         if self.error:
             raise self.error
-        return None
+        return self.element
+
+    def page_info(self):
+        return self.info
+
+    def is_open(self):
+        return self.open_
+
+    def snapshot(self):
+        return "snap"
+
+    def select_option(self, element_id, option):
+        pass
+
+    def go_to(self, url):
+        pass
 
 
-def stub_executor(**kw):
-    return ToolExecutor(StubBrowser(**kw), FakeIO(), "http://127.0.0.1:8000/", "buy milk")
+def stub_executor(start="http://127.0.0.1:8000/", io=None, **kw):
+    return ToolExecutor(StubBrowser(**kw), io or FakeIO(), start, "buy milk")
 
 
 @pytest.mark.parametrize("bad", [{}, {"element_id": 1, "extra": True}, {"id": 1}, None])
@@ -178,20 +195,35 @@ def test_invalid_tool_input_is_a_tool_error(bad):
     assert ex.browser.described == []
 
 
-def test_playwright_error_is_a_tool_error():
-    ex = stub_executor(error=PlaywrightError("boom"))
+FIXED_ERROR = ("Error: the browser action failed (the page may have changed). "
+               "Call read_page to see the current page.")
+
+
+def test_playwright_error_is_a_fixed_tool_error():
+    ex = stub_executor(error=PlaywrightError("net::ERR_CONNECTION_CLOSED at https://x"))
     out = ex.execute("click", {"element_id": 1})
-    assert out.is_error and out.content == "Error: boom. Call read_page to see the current page."
+    assert out.is_error and out.content == FIXED_ERROR
+    assert "ERR_CONNECTION_CLOSED" not in out.content and "https://x" not in out.content
+
+
+def test_playwright_error_with_closed_browser_aborts():
+    with pytest.raises(UserAbort):
+        stub_executor(error=PlaywrightError("boom"), open_=False).execute("click", {"element_id": 1})
 
 
 def test_closed_page_aborts_the_run(browser, demo_url):
-    with pytest.raises(UserAbort):
-        stub_executor(error=PlaywrightError("Target page, context or browser has been closed")).execute(
-            "click", {"element_id": 1})
     ex, _ = make(browser, f"{demo_url}/index.html")
     browser._page.close()  # what the user does by closing the window
     with pytest.raises(UserAbort):
         ex.execute("read_page", {})
+
+
+def test_is_open_after_start_and_close(browser, demo_url):
+    assert browser.is_open() is False
+    browser.start(f"{demo_url}/index.html")
+    assert browser.is_open() is True
+    browser.close()
+    assert browser.is_open() is False
 
 
 def test_late_navigation_never_escapes_as_an_exception(browser, demo_url):
@@ -209,14 +241,48 @@ def test_late_navigation_never_escapes_as_an_exception(browser, demo_url):
     assert "# Your cart" in outcomes[-1].content
 
 
-def test_go_to_allows_the_site_actually_opened():
-    redirected = ToolExecutor(StubBrowser(url="https://www.shop.example/home"), FakeIO(),
-                              "https://shop.example/", "buy milk")
-    out = redirected.execute("go_to", {"url": "https://shop.example/cart"})
-    assert out.content == "Blocked: go_to only allows pages on www.shop.example."
-    not_open = ToolExecutor(StubBrowser(url=""), FakeIO(), "https://shop.example/", "buy milk")
-    out = not_open.execute("go_to", {"url": "https://other.example/"})
+def allowed(start, now, url):
+    ex = ToolExecutor(StubBrowser(url=now), FakeIO(), start, "buy milk")
+    return not ex.execute("go_to", {"url": url}).content.startswith("Blocked")
+
+
+def test_go_to_allows_www_variant_after_redirect():
+    assert allowed("http://example.com", "http://www.example.com", "http://example.com/a")
+    assert allowed("http://example.com", "http://www.example.com", "http://www.example.com/a")
+    assert allowed("http://www.example.com", "http://example.com", "http://example.com/a")
+
+
+def test_go_to_ignores_redirect_to_another_site():
+    assert allowed("http://shop.example", "http://evil.example", "http://shop.example/cart")
+    assert not allowed("http://shop.example", "http://evil.example", "http://evil.example/")
+    ex = ToolExecutor(StubBrowser(url="http://evil.example"), FakeIO(), "http://shop.example", "g")
+    out = ex.execute("go_to", {"url": "http://evil.example/"})
     assert out.content == "Blocked: go_to only allows pages on shop.example."
+
+
+def test_go_to_blocks_other_port_and_scheme():
+    assert not allowed("http://example.com", "http://example.com", "http://example.com:8080/")
+    assert not allowed("http://example.com", "http://www.example.com:8080", "http://www.example.com:8080/")
+    assert not allowed("http://example.com", "http://example.com", "ftp://example.com/")
+
+
+def test_select_confirm_says_change():
+    el = {"name": "Pay now", "tag": "select", "role": "combobox"}
+    io = FakeIO(confirms=[False])
+    ex = stub_executor(io=io, element=el, info={"heading": "Checkout", "title": "T"})
+    ex.execute("select_option", {"element_id": 1, "option": "x"})
+    assert io.confirm_messages[0].startswith('About to change "Pay now"')
+
+
+def test_page_claimed_localhost_does_not_unlock_purchase(demo_url):
+    port = urlsplit(demo_url).port
+    with Browser(headless=True, launch_args=["--host-resolver-rules=MAP shop.test 127.0.0.1"]) as b:
+        ex, io = make(b, f"http://shop.test:{port}/product.html?id=milk-2pct")
+        add_two_2pct_and_open_checkout(ex, b)
+        real = b.page_info
+        b.page_info = lambda: {**real(), "url": "http://127.0.0.1/checkout"}
+        out = ex.execute("click", {"element_id": find_id(b.snapshot(), 'button "Place order"')})
+        assert out.content.startswith("Blocked") and io.confirm_messages == []
 
 
 def test_wrap_snapshot_neutralizes_wrapper_tags():

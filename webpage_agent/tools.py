@@ -99,33 +99,39 @@ def _is_text_entry(el: dict) -> bool:
     return el.get("role") in ("textbox", "searchbox")  # e.g. contenteditable with a textbox role
 
 
-def _first_line(e: Exception) -> str:
-    lines = str(e).strip().splitlines()
-    return lines[0].rstrip(".") if lines else type(e).__name__
+def _strip_www(netloc: str) -> str:
+    return netloc[4:] if netloc.lower().startswith("www.") else netloc
 
 
 class ToolExecutor:
     def __init__(self, browser: Browser, io: UserIO, start_url: str, goal: str):
         self.browser = browser
         self.io = io
-        # The page actually opened (after any redirect); the start URL if there is none yet.
+        # Scope is the start URL's site. A redirect may only add the same host with or without
+        # a leading "www." (same port); any other redirect target is not trusted.
+        self.start_netloc = urlsplit(start_url).netloc
+        self.allowed_netlocs = {self.start_netloc}
         current = urlsplit(browser.url or "")
-        ok = current.scheme in ("http", "https") and current.netloc
-        self.start_netloc = current.netloc if ok else urlsplit(start_url).netloc
+        if (current.scheme in ("http", "https") and current.netloc
+                and current.netloc.lower() != self.start_netloc.lower()
+                and _strip_www(current.netloc).lower() == _strip_www(self.start_netloc).lower()):
+            self.allowed_netlocs.add(current.netloc)
         self.user_supplied: list[str] = [goal]
 
     def _snap(self) -> ToolOutcome:
         return ToolOutcome(wrap_snapshot(self.browser.snapshot()))
 
     def _purchase_guard(self, element: dict, press_enter: bool, action: str) -> ToolOutcome | None:
-        page = self.browser.page_info()
+        # The demo-host decision uses Playwright's URL, never the page's own claim.
+        page = {**self.browser.page_info(), "url": self.browser.url}
         if not guards.is_purchase_step(action, element, page, press_enter):
             return None
         if not guards.is_demo_host(page["url"]):
             return ToolOutcome(_BLOCKED_PURCHASE)
         label = page.get("heading") or page.get("title")
         name = element.get("name")
-        if self.io.confirm(f'About to click "{name}" on page "{label}". Place this order?'):
+        verb = "change" if action == "select" else "click"
+        if self.io.confirm(f'About to {verb} "{name}" on page "{label}". Place this order?'):
             return None
         return ToolOutcome(_DECLINED)
 
@@ -143,10 +149,11 @@ class ToolExecutor:
         except BrowserActionError as e:
             return ToolOutcome(f"Error: {e}. Call read_page to see the current page.", is_error=True)
         except PlaywrightError as e:
-            if "closed" in str(e).lower():  # the user closed the browser window
+            if not self.browser.is_open():  # the user closed the browser window
                 raise UserAbort() from e
-            return ToolOutcome(f"Error: {_first_line(e)}. Call read_page to see the current page.",
-                               is_error=True)
+            # Fixed text: the Playwright message can carry page-controlled content.
+            return ToolOutcome("Error: the browser action failed (the page may have changed). "
+                               "Call read_page to see the current page.", is_error=True)
 
     def _do_read_page(self) -> ToolOutcome:
         return self._snap()
@@ -197,7 +204,7 @@ class ToolExecutor:
             parts = urlsplit(url)
         except ValueError:
             parts = urlsplit("")
-        if parts.scheme not in ("http", "https") or parts.netloc != self.start_netloc:
+        if parts.scheme not in ("http", "https") or parts.netloc not in self.allowed_netlocs:
             return ToolOutcome(f"Blocked: go_to only allows pages on {self.start_netloc}.")
         self.browser.go_to(url)
         return self._snap()

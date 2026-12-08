@@ -51,6 +51,13 @@ class Browser:
     def url(self) -> str:
         return self._page.url if self._page else ""
 
+    def is_open(self) -> bool:
+        try:
+            return bool(self._page and self._browser and not self._page.is_closed()
+                        and self._browser.is_connected())
+        except Exception:
+            return False
+
     def _settle(self) -> None:
         self._page.wait_for_timeout(150)  # let a scheduled click/submit start navigating
         try:
