@@ -23,7 +23,8 @@ def test_is_demo_host(url, expected):
 @pytest.mark.parametrize("name,expected", [
     ("Place order", True), ("Pay $7.98", True), ("Buy now", True), ("Complete purchase", True),
     ("Pay with PayPal", True), ("Proceed to checkout", False), ("Add to cart", False),
-    ("PayPal", False), ("Payment details", False)])
+    ("PayPal", False), ("Payment details", False), ("Order now", True), ("Submit payment", True),
+    ("Complete checkout", True), ("Make a payment", True), ("Finish your order", True)])
 def test_purchase_words(name, expected):
     assert matches_purchase_words({"name": name}) is expected
 
@@ -43,9 +44,18 @@ def test_enter_in_checkout_field_is_purchase():
     assert is_purchase_step("type", {"name": "Email"}, CHECKOUT, press_enter=True)
 
 
+DEMO_CHECKOUT = {"url": "http://127.0.0.1:8000/checkout.html", "title": "", "heading": ""}
+REAL_CHECKOUT = {"url": "https://shop.example.com/checkout", "title": "", "heading": ""}
+
+
 def test_search_on_checkout_is_not_purchase():
-    assert not is_purchase_step("click", {"name": "Search", "isSubmit": True}, CHECKOUT)
-    assert not is_purchase_step("type", {"name": "Search products"}, CHECKOUT, press_enter=True)
+    assert not is_purchase_step("click", {"name": "Search", "isSubmit": True}, DEMO_CHECKOUT)
+    assert not is_purchase_step("type", {"name": "Search products"}, DEMO_CHECKOUT, press_enter=True)
+
+
+def test_search_on_real_checkout_is_purchase():
+    assert is_purchase_step("click", {"name": "Search", "isSubmit": True}, REAL_CHECKOUT)
+    assert is_purchase_step("type", {"name": "Search products"}, REAL_CHECKOUT, press_enter=True)
 
 
 @pytest.mark.parametrize("element,expected", [

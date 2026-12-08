@@ -6,9 +6,9 @@ from urllib.parse import urlsplit
 from webpage_agent.config import DEMO_HOSTS
 
 _PURCHASE_RE = re.compile(
-    r"\b(place (your )?order|pay( now)?|buy now|complete (your )?(purchase|order)"
-    r"|submit (your )?order|confirm (and pay|(your )?order|purchase)"
-    r"|checkout and pay|purchase now)\b",
+    r"\b(place (your )?order|order now|pay( now)?|buy now"
+    r"|(submit|confirm|complete|finish) (your )?(order|purchase|payment|checkout)"
+    r"|confirm and pay|checkout and pay|purchase now|make (a )?payment)\b",
     re.I,
 )
 _CHECKOUT_RE = re.compile(r"checkout|check-out|payment|review (your )?order|place (your )?order", re.I)
@@ -63,7 +63,8 @@ def is_purchase_step(
     submits = (action == "click" and bool(element.get("isSubmit"))) or (
         action == "type" and press_enter
     )
-    if submits and checkout and not _is_search_control(element):
+    exempt = is_demo_host(_s(page, "url")) and _is_search_control(element)
+    if submits and checkout and not exempt:
         return True
     return action == "click" and checkout and not _s(element, "name").strip()
 
