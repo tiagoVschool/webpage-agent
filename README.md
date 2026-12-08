@@ -74,6 +74,8 @@ Defined in `webpage_agent/config.py`:
 - `RUN_LIMIT_USD = 1.50` per run
 - `TOTAL_LIMIT_USD = 20.00` across all runs
 
+In live tests on the demo store, a full run (search, the substitution question, checkout) cost about $0.05.
+
 Spend is estimated and tracked in `usage.json` at the project root. If the total reaches the limit, or the file is unreadable, the agent refuses to start. Raise `TOTAL_LIMIT_USD` only if you have added credits on purpose.
 
 ## Tests
