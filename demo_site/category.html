@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Category - Green Valley Farmers Market</title>
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+</head>
+<body>
+<header id="site-header"></header>
+<main id="main"></main>
+<script>
+const { h, param } = GVFM;
+const main = document.getElementById("main");
+GVFM.renderHeader();
+const c = param("c").toLowerCase();
+const name = GVFM.CATEGORIES.find((x) => x.toLowerCase() === c) || "Unknown category";
+main.append(h("h1", { text: name }), GVFM.productList(GVFM.PRODUCTS.filter((p) => p.category.toLowerCase() === c)));
+</script>
+</body>
+</html>
