@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Product - Green Valley Farmers Market</title>
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+</head>
+<body>
+<header id="site-header"></header>
+<main id="main"></main>
+<script>
+const { h, param } = GVFM;
+const main = document.getElementById("main");
+GVFM.renderHeader();
+const p = GVFM.product(param("id"));
+if (!p) {
+  main.append(h("h1", { text: "Product not found" }));
+} else {
+  const inStock = p.variants.filter((v) => v.stock);
+  main.append(h("h1", { text: p.name }), h("p", { text: `Category: ${p.category}` }),
+    h("p", { text: `From $${GVFM.money(Math.min(...p.variants.map((v) => v.price)))}` }));
+  if (!inStock.length) main.append(h("p", { class: "stock-note", text: "Out of stock" }));
+  const select = h("select", { id: "size" });
+  for (const v of p.variants) {
+    const label = `${v.label} — $${GVFM.money(v.price)}`;
+    select.append(h("option", { value: v.label, disabled: !v.stock, text: v.stock ? label : `${label} (out of stock)` }));
+  }
+  const first = p.variants.findIndex((v) => v.stock);
+  select.selectedIndex = first < 0 ? 0 : first;
+  const qty = h("input", { id: "qty", type: "number", min: "1", value: "1" });
+  const msg = h("p", { class: "added", role: "status" });
+  const add = h("button", { type: "button", disabled: !inStock.length, text: "Add to cart",
+    onclick: () => {
+      GVFM.addToCart(p.id, select.value, Math.max(1, parseInt(qty.value, 10) || 1));
+      msg.textContent = "Added to cart.";
+    } });
+  main.append(h("label", { for: "size", text: "Size" }), select, h("label", { for: "qty", text: "Quantity" }), qty,
+    h("p", {}, add), msg);
+}
+</script>
+</body>
+</html>

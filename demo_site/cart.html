@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cart - Green Valley Farmers Market</title>
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+</head>
+<body>
+<header id="site-header"></header>
+<main id="main"></main>
+<script>
+const { h, param } = GVFM;
+const main = document.getElementById("main");
+GVFM.renderHeader();
+main.append(h("h1", { text: "Your cart" }));
+const cart = GVFM.getCart();
+if (!cart.length) {
+  main.append(h("p", { text: "Your cart is empty." }));
+} else {
+  const ul = h("ul", { class: "list" });
+  cart.forEach((line, i) => ul.append(h("li", {}, h("span", { text: GVFM.lineText(line) + " " }),
+    h("button", { type: "button", text: "Remove", onclick: () => {
+      const next = GVFM.getCart(); next.splice(i, 1); GVFM.setCart(next); location.reload();
+    } }))));
+  main.append(ul, h("p", { text: `Total: $${GVFM.money(GVFM.cartTotal())}` }),
+    h("p", {}, h("a", { href: "checkout.html", text: "Proceed to checkout" })));
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Order placed - Green Valley Farmers Market</title>
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+</head>
+<body>
+<header id="site-header"></header>
+<main id="main"></main>
+<script>
+const { h, param } = GVFM;
+const main = document.getElementById("main");
+GVFM.renderHeader();
+main.append(h("h1", { text: "Order placed" }), h("p", { text: `Confirmation #${param("order")}` }),
+  h("p", {}, h("a", { href: "index.html", text: "Back to the market" })));
+</script>
+</body>
+</html>

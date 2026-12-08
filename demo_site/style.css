@@ -1,0 +1,13 @@
+body { font-family: system-ui, sans-serif; margin: 0; color: #1f2d1f; background: #fbfaf5; }
+header { display: flex; gap: 1rem; align-items: center; padding: .75rem 1.5rem; background: #2e6b34; color: #fff; }
+header a { color: #fff; }
+header .brand { font-weight: bold; font-size: 1.2rem; text-decoration: none; }
+header form { flex: 1; display: flex; gap: .4rem; }
+header input[type=text] { flex: 1; padding: .4rem; }
+main { max-width: 760px; margin: 1.5rem auto; padding: 0 1rem; }
+ul.list { line-height: 2; }
+label { display: block; margin: .6rem 0 .2rem; }
+button { padding: .45rem .9rem; cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+.stock-note { color: #a33; font-weight: bold; }
+.added { color: #2e6b34; font-weight: bold; }

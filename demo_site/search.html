@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Search - Green Valley Farmers Market</title>
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+</head>
+<body>
+<header id="site-header"></header>
+<main id="main"></main>
+<script>
+const { h, param } = GVFM;
+const main = document.getElementById("main");
+const q = param("q");
+GVFM.renderHeader(q);
+main.append(h("h1", { text: `Results for "${q}"` }));
+const found = GVFM.PRODUCTS.filter((p) => GVFM.matches(p, q));
+main.append(found.length ? GVFM.productList(found) : h("p", { text: "No products found." }));
+</script>
+</body>
+</html>

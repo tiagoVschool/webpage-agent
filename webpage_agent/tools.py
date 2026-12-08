@@ -1,0 +1,225 @@
+"""Claude tool definitions and the executor that applies the safety guards."""
+import inspect
+import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as PlaywrightError
+
+from webpage_agent import guards
+from webpage_agent.browser import Browser, BrowserActionError
+from webpage_agent.terminal import UserAbort, UserIO
+
+
+def wrap_snapshot(text: str) -> str:
+    # Page text must not be able to close (or reopen) the wrapper.
+    text = re.sub(r"<(/?)page_snapshot", r"<\1_page_snapshot", text, flags=re.I)
+    return f"<page_snapshot>\n{text}\n</page_snapshot>"
+
+
+def _tool(name: str, description: str, properties: dict | None = None) -> dict:
+    properties = properties or {}
+    return {
+        "name": name,
+        "description": description,
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        },
+    }
+
+
+_ID = {"type": "integer", "description": "Element number from the latest page snapshot."}
+_STR = {"type": "string"}
+
+TOOL_DEFINITIONS: list[dict] = [
+    _tool("read_page", "Return the current page as a numbered snapshot."),
+    _tool("click", "Click an element. Returns the new page snapshot.", {"element_id": _ID}),
+    _tool(
+        "type_text",
+        "Type text into a field, optionally pressing Enter. Returns the new page snapshot.",
+        {"element_id": _ID, "text": _STR, "press_enter": {"type": "boolean"}},
+    ),
+    _tool(
+        "select_option",
+        "Choose an option in a dropdown. Returns the new page snapshot.",
+        {"element_id": _ID, "option": _STR},
+    ),
+    _tool(
+        "scroll",
+        "Scroll the page. Returns the new page snapshot.",
+        {"direction": {"type": "string", "enum": ["up", "down"]}},
+    ),
+    _tool("go_back", "Go to the previous page. Returns the new page snapshot."),
+    _tool("go_to", "Open a URL on the same site. Returns the new page snapshot.", {"url": _STR}),
+    _tool(
+        "ask_user",
+        "Ask the user a question with suggested answers. Returns their answer.",
+        {"question": _STR, "options": {"type": "array", "items": {"type": "string"}}},
+    ),
+    _tool(
+        "wait_for_user",
+        "Hand the browser to the user for a step only they should do. Returns the page when they are done.",
+        {"instructions": _STR},
+    ),
+    _tool("finish", "End the task with a short summary for the user.", {"summary": _STR}),
+]
+
+
+@dataclass
+class ToolOutcome:
+    content: str
+    is_error: bool = False
+    finished: bool = False
+
+
+_STALE = ("Error: element {id} is not on the current page (numbers change after every page "
+          "update). Call read_page.")
+_DECLINED = ("The user declined this purchase step. Ask what they want to do instead, "
+             "or call finish.")
+_BLOCKED_PURCHASE = ("Blocked: this looks like the final purchase step on a real site. Do not do "
+                     "it. Summarize the cart and total for the user, then call wait_for_user so "
+                     "they can finish it themselves, or call finish.")
+_BLOCKED_SENSITIVE = ("Blocked: this field asks for payment details, a password or an ID number. "
+                      "Call wait_for_user and ask the user to fill it in themselves.")
+_BLOCKED_PERSONAL = ("Blocked: only type personal details the user gave you in this run. "
+                     "Ask the user with ask_user first.")
+_TEXT_INPUT_TYPES = {"", "text", "search", "email", "tel", "url", "password", "number"}
+
+
+def _is_text_entry(el: dict) -> bool:
+    tag, kind = str(el.get("tag") or ""), str(el.get("type") or "").lower()
+    if tag == "textarea":
+        return True
+    if tag == "input":
+        return kind in _TEXT_INPUT_TYPES
+    return el.get("role") in ("textbox", "searchbox")  # e.g. contenteditable with a textbox role
+
+
+def _strip_www(netloc: str) -> str:
+    return netloc[4:] if netloc.lower().startswith("www.") else netloc
+
+
+class ToolExecutor:
+    def __init__(self, browser: Browser, io: UserIO, start_url: str, goal: str):
+        self.browser = browser
+        self.io = io
+        # Scope is the start URL's site. A redirect may only add the same host with or without
+        # a leading "www." (same port); any other redirect target is not trusted.
+        self.start_netloc = urlsplit(start_url).netloc
+        self.allowed_netlocs = {self.start_netloc}
+        current = urlsplit(browser.url or "")
+        if (current.scheme in ("http", "https") and current.netloc
+                and current.netloc.lower() != self.start_netloc.lower()
+                and _strip_www(current.netloc).lower() == _strip_www(self.start_netloc).lower()):
+            self.allowed_netlocs.add(current.netloc)
+        self.user_supplied: list[str] = [goal]
+
+    def _snap(self) -> ToolOutcome:
+        return ToolOutcome(wrap_snapshot(self.browser.snapshot()))
+
+    def _purchase_guard(self, element: dict, press_enter: bool, action: str) -> ToolOutcome | None:
+        # The demo-host decision uses Playwright's URL, never the page's own claim.
+        page = {**self.browser.page_info(), "url": self.browser.url}
+        if not guards.is_purchase_step(action, element, page, press_enter):
+            return None
+        if not guards.is_demo_host(page["url"]):
+            return ToolOutcome(_BLOCKED_PURCHASE)
+        label = page.get("heading") or page.get("title")
+        name = element.get("name")
+        verb = "change" if action == "select" else "click"
+        if self.io.confirm(f'About to {verb} "{name}" on page "{label}". Place this order?'):
+            return None
+        return ToolOutcome(_DECLINED)
+
+    def execute(self, name: str, tool_input: dict) -> ToolOutcome:
+        handler = getattr(self, f"_do_{name}", None) if name in _NAMES else None
+        if handler is None:
+            return ToolOutcome(f"Error: unknown tool {name}.", is_error=True)
+        try:  # malformed or truncated input: missing, extra or non-keyword arguments
+            inspect.signature(handler).bind(**tool_input)
+        except TypeError:
+            return ToolOutcome(f"Error: invalid input for {name}. Call the tool again with all "
+                               "required fields.", is_error=True)
+        try:
+            return handler(**tool_input)
+        except BrowserActionError as e:
+            return ToolOutcome(f"Error: {e}. Call read_page to see the current page.", is_error=True)
+        except PlaywrightError as e:
+            if not self.browser.is_open():  # the user closed the browser window
+                raise UserAbort() from e
+            # Fixed text: the Playwright message can carry page-controlled content.
+            return ToolOutcome("Error: the browser action failed (the page may have changed). "
+                               "Call read_page to see the current page.", is_error=True)
+
+    def _do_read_page(self) -> ToolOutcome:
+        return self._snap()
+
+    def _do_click(self, element_id: int) -> ToolOutcome:
+        el = self.browser.describe(element_id)
+        if el is None:
+            return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if (blocked := self._purchase_guard(el, False, "click")) is not None:
+            return blocked
+        self.browser.click(element_id)
+        return self._snap()
+
+    def _do_type_text(self, element_id: int, text: str, press_enter: bool) -> ToolOutcome:
+        el = self.browser.describe(element_id)
+        if el is None:
+            return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if not _is_text_entry(el):
+            return ToolOutcome(f"Error: element {element_id} is not a text field.", is_error=True)
+        if guards.is_sensitive_field(el):
+            return ToolOutcome(_BLOCKED_SENSITIVE)
+        if guards.is_personal_field(el) and not guards.user_supplied(text, self.user_supplied):
+            return ToolOutcome(_BLOCKED_PERSONAL)
+        if (blocked := self._purchase_guard(el, press_enter, "type")) is not None:
+            return blocked
+        self.browser.type_text(element_id, text, press_enter)
+        return self._snap()
+
+    def _do_select_option(self, element_id: int, option: str) -> ToolOutcome:
+        el = self.browser.describe(element_id)
+        if el is None:
+            return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if (blocked := self._purchase_guard(el, False, "select")) is not None:
+            return blocked
+        self.browser.select_option(element_id, option)
+        return self._snap()
+
+    def _do_scroll(self, direction: str) -> ToolOutcome:
+        self.browser.scroll(direction)
+        return self._snap()
+
+    def _do_go_back(self) -> ToolOutcome:
+        self.browser.go_back()
+        return self._snap()
+
+    def _do_go_to(self, url: str) -> ToolOutcome:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            parts = urlsplit("")
+        if parts.scheme not in ("http", "https") or parts.netloc not in self.allowed_netlocs:
+            return ToolOutcome(f"Blocked: go_to only allows pages on {self.start_netloc}.")
+        self.browser.go_to(url)
+        return self._snap()
+
+    def _do_ask_user(self, question: str, options: list[str]) -> ToolOutcome:
+        answer = self.io.ask(question, options)
+        self.user_supplied.append(answer)
+        return ToolOutcome(f"The user answered: {answer}")
+
+    def _do_wait_for_user(self, instructions: str) -> ToolOutcome:
+        self.io.wait_for_enter(instructions)
+        return ToolOutcome("The user is done. Current page:\n" + wrap_snapshot(self.browser.snapshot()))
+
+    def _do_finish(self, summary: str) -> ToolOutcome:
+        return ToolOutcome(summary, finished=True)
+
+
+_NAMES = {t["name"] for t in TOOL_DEFINITIONS}

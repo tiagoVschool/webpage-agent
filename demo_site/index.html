@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Home - Green Valley Farmers Market</title>
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+</head>
+<body>
+<header id="site-header"></header>
+<main id="main"></main>
+<script>
+const { h, param } = GVFM;
+const main = document.getElementById("main");
+GVFM.renderHeader();
+const cats = h("ul", { class: "list" });
+for (const c of GVFM.CATEGORIES) {
+  cats.append(h("li", {}, h("a", { href: `category.html?c=${c.toLowerCase()}`, text: c })));
+}
+main.append(h("h1", { text: "Green Valley Farmers Market" }), h("p", { text: "Fresh from the farm. Browse a category:" }), cats);
+</script>
+</body>
+</html>

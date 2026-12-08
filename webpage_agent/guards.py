@@ -1,0 +1,136 @@
+"""Code-enforced safety guards: pure functions over element/page dicts."""
+import re
+from typing import Literal
+from urllib.parse import urlsplit
+
+from webpage_agent.config import DEMO_HOSTS
+
+_PURCHASE_RE = re.compile(
+    r"\b(place (your )?order|order now|pay( now)?|buy now"
+    r"|(submit|confirm|complete|finish) (your )?(order|purchase|payment|checkout)"
+    r"|confirm and pay|checkout and pay|purchase now|make (a )?payment)\b",
+    re.I,
+)
+_CHECKOUT_RE = re.compile(r"checkout|check-out|payment|review (your )?order|place (your )?order", re.I)
+# Words on a button that, on a real site's checkout page, may well complete the purchase.
+_FINAL_BUTTON_RE = re.compile(r"\b(buy|purchase|order|submit|confirm|complete|finish|pay)\b", re.I)
+_SENSITIVE_RE = re.compile(
+    r"card ?number|credit ?card|cc-?num|expir|\bcvv\b|\bcvc\b|\bcsc\b|security code"
+    r"|password|passcode|\bssn\b|social security|passport|driver'?s? licen[cs]e"
+    r"|national id|tax id",
+    re.I,
+)
+_SENSITIVE_AUTOCOMPLETE = {"current-password", "new-password", "one-time-code"}
+_PERSONAL_RE = re.compile(
+    r"\b(full name|first name|last name|name|e-?mail|phone|mobile|address|street|city|zip|postal)\b",
+    re.I,
+)
+_PERSONAL_AUTOCOMPLETE = {
+    "name", "given-name", "family-name", "email", "tel", "street-address",
+    "address-line1", "address-line2", "address-level1", "address-level2", "postal-code",
+}
+
+
+def _s(d: dict, key: str) -> str:
+    return str(d.get(key) or "")
+
+
+def is_demo_host(url: str) -> bool:
+    try:
+        return urlsplit(url).hostname in DEMO_HOSTS
+    except ValueError:
+        return False
+
+
+def looks_like_checkout(page: dict) -> bool:
+    if page.get("paymentFields"):
+        return True
+    return any(_CHECKOUT_RE.search(_s(page, k)) for k in ("url", "title", "heading"))
+
+
+def matches_purchase_words(element: dict) -> bool:
+    return any(_PURCHASE_RE.search(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
+
+
+def _is_button_like(element: dict) -> bool:
+    role, tag = _s(element, "role").lower(), _s(element, "tag").lower()
+    if role == "button":
+        return True
+    if tag == "input" and _s(element, "type").lower() in {"submit", "image", "button"}:
+        return True
+    if tag == "a" or role == "link":
+        href = _s(element, "href").strip().lower()
+        return href in ("", "#") or href.startswith("javascript:")
+    return False
+
+
+def _is_search_control(element: dict) -> bool:
+    if _s(element, "role").lower() == "searchbox":
+        return True
+    return any("search" in _s(element, k).lower() for k in ("name", "label", "fieldName"))
+
+
+def is_purchase_step(
+    action: Literal["click", "type", "select"], element: dict, page: dict, press_enter: bool = False
+) -> bool:
+    if matches_purchase_words(element):
+        return True
+    checkout = looks_like_checkout(page)
+    demo = is_demo_host(_s(page, "url"))
+    submits = (action == "click" and bool(element.get("isSubmit"))) or (
+        action == "type" and press_enter
+    )
+    exempt = demo and _is_search_control(element)
+    if submits and checkout and not exempt:
+        return True
+    if action == "click" and checkout and not _s(element, "name").strip():
+        return True
+    if checkout and not demo:  # real-site checkout: final-step buttons and any option change
+        if action == "select":
+            return True
+        if action == "click" and _is_button_like(element):
+            return any(_FINAL_BUTTON_RE.search(_s(element, k)) for k in ("name", "text"))
+    return False
+
+
+def _text_fields(element: dict) -> list[str]:
+    return [_s(element, k) for k in ("label", "fieldName", "fieldId", "placeholder", "name")]
+
+
+def is_sensitive_field(element: dict) -> bool:
+    ac = _s(element, "autocomplete").lower()
+    if _s(element, "type").lower() == "password":
+        return True
+    if ac.startswith("cc-") or ac in _SENSITIVE_AUTOCOMPLETE:
+        return True
+    return any(_SENSITIVE_RE.search(t) for t in _text_fields(element))
+
+
+def is_personal_field(element: dict) -> bool:
+    if _s(element, "type").lower() in {"email", "tel"}:
+        return True
+    if _s(element, "autocomplete").lower() in _PERSONAL_AUTOCOMPLETE:
+        return True
+    return any(_PERSONAL_RE.search(t) for t in _text_fields(element))
+
+
+_PUNCT = ".,;:!?()[]{}\"'"
+
+
+def _tokens(text: str) -> list[str]:
+    toks = (t.strip(_PUNCT) for t in text.lower().split())
+    return [t for t in toks if t]
+
+
+def user_supplied(text: str, supplied: list[str]) -> bool:
+    if len(" ".join(text.lower().split())) < 2:
+        return False
+    needle = _tokens(text)
+    n = len(needle)
+    if not n:
+        return False
+    for s in supplied:
+        hay = _tokens(s)
+        if any(hay[i:i + n] == needle for i in range(len(hay) - n + 1)):
+            return True
+    return False
