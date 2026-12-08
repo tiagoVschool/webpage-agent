@@ -90,10 +90,23 @@ def is_personal_field(element: dict) -> bool:
     return any(_PERSONAL_RE.search(t) for t in _text_fields(element)[:4])
 
 
-def _norm(text: str) -> str:
-    return " ".join(text.lower().split())
+_PUNCT = ".,;:!?()[]{}\"'"
+
+
+def _tokens(text: str) -> list[str]:
+    toks = (t.strip(_PUNCT) for t in text.lower().split())
+    return [t for t in toks if t]
 
 
 def user_supplied(text: str, supplied: list[str]) -> bool:
-    needle = _norm(text)
-    return any(needle in _norm(s) for s in supplied)
+    if len(" ".join(text.lower().split())) < 2:
+        return False
+    needle = _tokens(text)
+    n = len(needle)
+    if not n:
+        return False
+    for s in supplied:
+        hay = _tokens(s)
+        if any(hay[i:i + n] == needle for i in range(len(hay) - n + 1)):
+            return True
+    return False

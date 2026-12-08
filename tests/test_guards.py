@@ -75,3 +75,11 @@ def test_personal_field(element, expected):
 def test_user_supplied():
     assert user_supplied("Jane Doe", ["Ship to jane  doe please"])
     assert not user_supplied("Jane Doe", ["buy milk"])
+
+
+@pytest.mark.parametrize("text,supplied,expected", [
+    ("", ["x"], False), ("   ", ["x"], False), ("a", ["buy a gallon"], False),
+    ("jane", ["janet smith"], False), ("jane@example.com", ["use jane@example.com."], True),
+    ("12 Main St", ["deliver to 12 main st, boston"], True)])
+def test_user_supplied_strict(text, supplied, expected):
+    assert user_supplied(text, supplied) is expected
