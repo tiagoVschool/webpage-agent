@@ -1,0 +1,309 @@
+// Page reader and actions for the agent. Plain JS, no dependencies, no DOM access at load time.
+// Exposes window.__agent. Shared by the Playwright driver and (later) a Chrome extension.
+(() => {
+  if (window.__agent) return;
+
+  const ATTR = "data-agent-id";
+  const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "IFRAME", "SVG", "CANVAS"]);
+  const ROLE_ATTRS = new Set(["button", "link", "checkbox", "radio", "tab", "menuitem", "switch", "textbox", "searchbox", "combobox", "option", "slider", "spinbutton"]);
+  const MORE = "… (more below — use scroll down)";
+
+  const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  const q = (s) => '"' + s.replace(/"/g, '\\"') + '"';
+
+  function byId(id) {
+    return document.querySelector("[" + ATTR + '="' + String(id).replace(/[^0-9]/g, "") + '"]');
+  }
+  const noEl = (id) => ({ ok: false, error: "no element " + id + " on the current page" });
+
+  function visible(el) {
+    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true })) return false;
+    for (let e = el; e; e = e.parentElement) if (e.getAttribute("aria-hidden") === "true") return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function isInteractive(el) {
+    const tag = el.tagName;
+    if (tag === "A") return el.hasAttribute("href") || el.hasAttribute("role");
+    if (tag === "INPUT") return (el.getAttribute("type") || "").toLowerCase() !== "hidden";
+    if (tag === "BUTTON" || tag === "SELECT" || tag === "TEXTAREA") return true;
+    const role = el.getAttribute("role");
+    return !!role && ROLE_ATTRS.has(role);
+  }
+
+  function roleOf(el) {
+    const explicit = el.getAttribute("role");
+    if (explicit) return explicit;
+    const tag = el.tagName;
+    if (tag === "A") return "link";
+    if (tag === "BUTTON") return "button";
+    if (tag === "SELECT") return "combobox";
+    if (tag === "TEXTAREA") return "textbox";
+    if (tag === "INPUT") {
+      const t = (el.getAttribute("type") || "text").toLowerCase();
+      if (t === "checkbox" || t === "radio") return t;
+      if (t === "submit" || t === "button" || t === "reset" || t === "image") return "button";
+      if (t === "search") return "searchbox";
+      if (t === "number") return "spinbutton";
+      if (t === "range") return "slider";
+      return "textbox";
+    }
+    return "generic";
+  }
+
+  // Text of the element's associated labels, without the form controls nested inside them.
+  function labelText(el) {
+    if (!el.labels) return "";
+    const parts = [];
+    for (const label of el.labels) {
+      const c = label.cloneNode(true);
+      c.querySelectorAll("input,select,textarea,button").forEach((n) => n.remove());
+      const t = norm(c.textContent);
+      if (t) parts.push(t);
+    }
+    return parts.join(" ");
+  }
+
+  function nameOf(el) {
+    let s = norm(el.getAttribute("aria-label"));
+    if (s) return clip(s, 80);
+    const by = el.getAttribute("aria-labelledby");
+    if (by) {
+      s = norm(by.split(/\s+/).map((i) => (document.getElementById(i) || {}).textContent || "").join(" "));
+      if (s) return clip(s, 80);
+    }
+    s = labelText(el);
+    if (s) return clip(s, 80);
+    const tag = el.tagName;
+    if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") {
+      s = norm(el.innerText || el.textContent);
+      if (s) return clip(s, 80);
+    }
+    if (tag === "INPUT" && /^(submit|button|reset)$/i.test(el.getAttribute("type") || "")) {
+      s = norm(el.value);
+      if (s) return clip(s, 80);
+    }
+    s = norm(el.getAttribute("placeholder")) || norm(el.getAttribute("title"));
+    if (s) return clip(s, 80);
+    if (tag === "INPUT") s = norm(el.getAttribute("alt"));
+    else {
+      const img = el.querySelector("img[alt]");
+      if (img) s = norm(img.getAttribute("alt"));
+    }
+    return clip(s, 80);
+  }
+
+  const isDisabled = (el) => !!el.disabled || el.getAttribute("aria-disabled") === "true";
+
+  function line(el) {
+    const role = roleOf(el);
+    const tag = el.tagName;
+    let s = q(nameOf(el));
+    if (tag === "SELECT") {
+      const sel = el.selectedOptions[0];
+      if (sel) s += " value=" + q(norm(sel.text));
+      s += " options=[" + Array.from(el.options).map((o) => q(norm(o.text))).join(", ") + "]";
+    } else if (tag === "TEXTAREA" || (tag === "INPUT" && /^(textbox|searchbox|spinbutton)$/.test(role))) {
+      const isPw = (el.getAttribute("type") || "").toLowerCase() === "password";
+      if (el.value && !isPw) s += " value=" + q(clip(norm(el.value), 80));
+    }
+    if (tag === "INPUT" && /^(checkbox|radio)$/.test(role) && el.checked) s += " (checked)";
+    if (isDisabled(el)) s += " (disabled)";
+    return role + " " + s;
+  }
+
+  // Walk the DOM in order, producing items: {kind: "el"|"heading"|"text", el, text, level}.
+  // Anything entirely above the viewport top is dropped, so a snapshot starts at the scroll position.
+  function collect() {
+    const items = [];
+    let buf = [];
+    let bufBottom = -Infinity;
+    const flush = () => {
+      const t = norm(buf.join(" "));
+      if (t && bufBottom > 0) items.push({ kind: "text", text: t });
+      buf = [];
+      bufBottom = -Infinity;
+    };
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const t = norm(node.nodeValue);
+        if (!t) return;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        buf.push(t);
+        bufBottom = Math.max(bufBottom, range.getBoundingClientRect().bottom);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const el = node;
+      if (SKIP_TAGS.has(el.tagName.toUpperCase()) || el.getAttribute("aria-hidden") === "true") return;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") return;
+      if (el.tagName === "BR") return flush();
+      const inline = /^inline|^contents$/.test(cs.display);
+      if (isInteractive(el)) {
+        flush();
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.bottom > 0) items.push({ kind: "el", el });
+        return;
+      }
+      const m = /^H([1-3])$/.exec(el.tagName);
+      if (m && !el.querySelector("a[href],button,input,select,textarea")) {
+        flush();
+        const t = norm(el.innerText || el.textContent);
+        const r = el.getBoundingClientRect();
+        if (t && r.width > 0 && r.height > 0 && r.bottom > 0) items.push({ kind: "heading", text: t, level: +m[1] });
+        return;
+      }
+      if (!inline) flush();
+      for (const child of el.childNodes) walk(child);
+      if (!inline) flush();
+    };
+    if (document.body) walk(document.body);
+    return items;
+  }
+
+  function snapshot(maxChars) {
+    maxChars = maxChars || 8000;
+    document.querySelectorAll("[" + ATTR + "]").forEach((e) => e.removeAttribute(ATTR));
+    const url = location.href;
+    const title = document.title;
+    let out = "URL: " + clip(url, 300) + "\nTitle: " + clip(title, 200) + "\n\n";
+    let n = 0;
+    let truncated = false;
+    for (const it of collect()) {
+      let text;
+      if (it.kind === "heading") text = "#".repeat(it.level) + " " + it.text;
+      else if (it.kind === "text") text = it.text;
+      else text = "[" + (n + 1) + "] " + line(it.el);
+      const room = maxChars - out.length - MORE.length - 2;
+      if (text.length > room) {
+        if (it.kind !== "el" && room > 40) text = clip(text, room);
+        else {
+          truncated = true;
+          break;
+        }
+      }
+      if (it.kind === "el") {
+        n += 1;
+        it.el.setAttribute(ATTR, String(n));
+      }
+      out += text + "\n";
+    }
+    if (truncated) out += MORE;
+    return { text: out, url, title };
+  }
+
+  function describe(id) {
+    const el = byId(id);
+    if (!el) return null;
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute("type") || "").toLowerCase();
+    const hasForm = !!(el.form || el.closest("form"));
+    const submitBtn = tag === "button" && (type === "submit" || type === "") && hasForm;
+    const submitInput = tag === "input" && (type === "submit" || type === "image");
+    return {
+      tag,
+      role: roleOf(el),
+      name: nameOf(el),
+      type,
+      value: typeof el.value === "string" ? el.value : "",
+      title: el.getAttribute("title") || "",
+      disabled: isDisabled(el),
+      isSubmit: submitBtn || submitInput,
+      inForm: hasForm,
+      autocomplete: el.getAttribute("autocomplete") || "",
+      fieldName: el.getAttribute("name") || "",
+      fieldId: el.getAttribute("id") || "",
+      placeholder: el.getAttribute("placeholder") || "",
+      label: labelText(el),
+    };
+  }
+
+  function pageInfo() {
+    let heading = "";
+    for (const h of document.querySelectorAll("h1")) {
+      if (visible(h)) {
+        heading = norm(h.innerText || h.textContent);
+        break;
+      }
+    }
+    return { url: location.href, title: document.title, heading };
+  }
+
+  function click(id) {
+    const el = byId(id);
+    if (!el) return noEl(id);
+    if (isDisabled(el)) return { ok: false, error: "element " + id + " is disabled" };
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+    setTimeout(() => el.click(), 0);
+    return { ok: true };
+  }
+
+  function type(id, text, pressEnter) {
+    const el = byId(id);
+    if (!el) return noEl(id);
+    if (isDisabled(el)) return { ok: false, error: "element " + id + " is disabled" };
+    const proto =
+      el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "INPUT" ? HTMLInputElement.prototype : null;
+    if (!proto) return { ok: false, error: "element " + id + " is not a text field" };
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+    el.focus();
+    Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    if (pressEnter) {
+      const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      const notPrevented = el.dispatchEvent(new KeyboardEvent("keydown", opts));
+      el.dispatchEvent(new KeyboardEvent("keypress", opts));
+      el.dispatchEvent(new KeyboardEvent("keyup", opts));
+      const form = el.form || el.closest("form");
+      if (form && notPrevented && el.tagName !== "TEXTAREA") setTimeout(() => form.requestSubmit(), 0);
+    }
+    return { ok: true };
+  }
+
+  function select(id, optionText) {
+    const el = byId(id);
+    if (!el) return noEl(id);
+    if (el.tagName !== "SELECT") return { ok: false, error: "element " + id + " is not a dropdown" };
+    if (isDisabled(el)) return { ok: false, error: "element " + id + " is disabled" };
+    const want = norm(optionText).toLowerCase();
+    const opts = Array.from(el.options);
+    const text = (o) => norm(o.text).toLowerCase();
+    const match =
+      opts.find((o) => text(o) === want) || opts.find((o) => text(o).startsWith(want)) || opts.find((o) => text(o).includes(want));
+    if (!match) {
+      return { ok: false, error: "no option matching '" + optionText + "'; options: " + opts.map((o) => "'" + norm(o.text) + "'").join(", ") };
+    }
+    if (match.disabled) return { ok: false, error: "option '" + norm(match.text) + "' is disabled" };
+    el.focus();
+    el.selectedIndex = match.index;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return { ok: true };
+  }
+
+  function scroll(direction) {
+    if (direction !== "up" && direction !== "down") return { ok: false, error: "direction must be 'up' or 'down'" };
+    const dy = Math.round(window.innerHeight * 0.8) * (direction === "down" ? 1 : -1);
+    window.scrollBy({ top: dy, left: 0, behavior: "instant" });
+    return { ok: true };
+  }
+
+  function highlight(id, ms) {
+    const el = byId(id);
+    if (!el) return;
+    const prev = [el.style.outline, el.style.outlineOffset];
+    el.style.outline = "3px solid #e11d48";
+    el.style.outlineOffset = "2px";
+    setTimeout(() => {
+      el.style.outline = prev[0];
+      el.style.outlineOffset = prev[1];
+    }, ms || 600);
+  }
+
+  window.__agent = { snapshot, describe, pageInfo, click, type, select, scroll, highlight };
+})();

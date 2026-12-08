@@ -20,3 +20,15 @@ def pw_page():
         page = browser.new_context().new_page()
         yield page
         browser.close()
+
+
+@pytest.fixture
+def browser():
+    """Headless Browser per test; always closed."""
+    from webpage_agent.browser import Browser
+
+    b = Browser(headless=True)
+    try:
+        yield b
+    finally:
+        b.close()

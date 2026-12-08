@@ -1,0 +1,96 @@
+"""Playwright driver: a visible Chromium window plus the injected page_tools.js."""
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+from playwright.sync_api import sync_playwright
+
+from webpage_agent.config import HIGHLIGHT_MS, MAX_SNAPSHOT_CHARS, PAGE_TOOLS_PATH
+
+
+class BrowserActionError(Exception):
+    """An action on the page failed; the message is the JS error text."""
+
+
+class Browser:
+    def __init__(self, headless: bool = False, launch_args: list[str] | None = None):
+        self.headless = headless
+        self.launch_args = launch_args
+        self._pw = None
+        self._browser = None
+        self._page = None
+
+    def start(self, url: str) -> None:
+        self._pw = sync_playwright().start()
+        self._browser = self._pw.chromium.launch(headless=self.headless, args=self.launch_args)
+        context = self._browser.new_context(no_viewport=not self.headless)
+        context.add_init_script(path=str(PAGE_TOOLS_PATH))
+        self._page = context.new_page()
+        self.go_to(url)
+
+    def close(self) -> None:
+        try:
+            if self._browser:
+                self._browser.close()
+        finally:
+            self._browser = None
+            self._page = None
+            if self._pw:
+                self._pw.stop()
+                self._pw = None
+
+    def __enter__(self) -> "Browser":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    @property
+    def url(self) -> str:
+        return self._page.url
+
+    def _settle(self) -> None:
+        self._page.wait_for_timeout(150)  # let a scheduled click/submit start navigating
+        try:
+            self._page.wait_for_load_state("load", timeout=10_000)
+        except PlaywrightTimeout:
+            pass
+        self._page.wait_for_timeout(300)
+
+    def _js(self, method: str, *args):
+        return self._page.evaluate("([m, a]) => window.__agent[m](...a)", [method, list(args)])
+
+    def _act(self, method: str, *args) -> None:
+        result = self._js(method, *args)
+        if not result.get("ok"):
+            raise BrowserActionError(result.get("error", "action failed"))
+        self._settle()
+
+    def snapshot(self, max_chars: int = MAX_SNAPSHOT_CHARS) -> str:
+        return self._js("snapshot", max_chars)["text"]
+
+    def describe(self, element_id: int) -> dict | None:
+        return self._js("describe", element_id)
+
+    def page_info(self) -> dict:
+        return self._js("pageInfo")
+
+    def click(self, element_id: int) -> None:
+        if not self.headless:
+            self._js("highlight", element_id, HIGHLIGHT_MS)
+            self._page.wait_for_timeout(HIGHLIGHT_MS)
+        self._act("click", element_id)
+
+    def type_text(self, element_id: int, text: str, press_enter: bool) -> None:
+        self._act("type", element_id, text, press_enter)
+
+    def select_option(self, element_id: int, option: str) -> None:
+        self._act("select", element_id, option)
+
+    def scroll(self, direction: str) -> None:
+        self._act("scroll", direction)
+
+    def go_back(self) -> None:
+        self._page.go_back()
+        self._settle()
+
+    def go_to(self, url: str) -> None:
+        self._page.goto(url)
+        self._settle()
