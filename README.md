@@ -12,6 +12,8 @@ py -3.14 -m venv .venv
 
 Python 3.14 works. If Playwright ever fails to install on it, create the venv with Python 3.13 instead (`py -3.13 -m venv .venv`).
 
+The visible browser window uses your installed Microsoft Edge (or Google Chrome), because Windows can refuse to start Playwright's own unsigned Chromium. The bundled Chromium is still used for the headless tests and as a last resort.
+
 ## API account and spending safety
 
 A claude.ai subscription (including a school seat) does not include Claude API access. The API uses a separate Claude Console account, paid by prepaid credits.
@@ -71,6 +73,8 @@ Defined in `webpage_agent/config.py`:
 - `MAX_STEPS = 40` tool calls per run
 - `RUN_LIMIT_USD = 1.50` per run
 - `TOTAL_LIMIT_USD = 20.00` across all runs
+
+In live tests on the demo store, a full run (search, the substitution question, checkout) cost about $0.05.
 
 Spend is estimated and tracked in `usage.json` at the project root. If the total reaches the limit, or the file is unreadable, the agent refuses to start. Raise `TOTAL_LIMIT_USD` only if you have added credits on purpose.
 

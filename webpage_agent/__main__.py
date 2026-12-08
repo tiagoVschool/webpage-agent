@@ -57,8 +57,14 @@ def main(argv: list[str] | None = None) -> int:
             browser.start(args.start_url)
         except Exception as e:
             reason = (str(e).strip().splitlines() or [type(e).__name__])[0]
-            print(f"Could not open {args.start_url}: {reason}. Is the demo server running? "
-                  "Start it with: python -m webpage_agent.demo_server")
+            if "BrowserType.launch" in reason:
+                print(f"Could not start a browser: {reason}. Install Microsoft Edge or Google Chrome, "
+                      "or run: python -m playwright install chromium")
+            elif "ERR_CONNECTION_REFUSED" in reason:
+                print(f"Could not open {args.start_url}: {reason}. Is the demo server running? "
+                      "Start it with: python -m webpage_agent.demo_server")
+            else:
+                print(f"Could not open {args.start_url}: {reason}")
             return 2
         executor = ToolExecutor(browser, io, args.start_url, goal)
         result = run_agent(goal, args.start_url, executor, io, ledger)

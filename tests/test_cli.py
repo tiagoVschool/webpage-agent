@@ -100,6 +100,21 @@ def test_browser_start_failure(tmp_path, monkeypatch, capsys, fake_browser):
     assert fake_browser.instances[0].closed
 
 
+def test_browser_launch_failure_points_to_browser_not_server(tmp_path, monkeypatch, capsys, fake_browser):
+    ledger_at(tmp_path, monkeypatch)
+
+    def no_browser(self, url):
+        raise RuntimeError("BrowserType.launch: Executable doesn't exist at C:\\x\\chrome.exe\nCall log:")
+
+    monkeypatch.setattr(FakeBrowser, "start", no_browser)
+    monkeypatch.setattr(cli, "run_agent", lambda *a, **k: pytest.fail("must not run"))
+    assert cli.main(["http://127.0.0.1:8000", "buy milk", "--headless"]) == 2
+    out = capsys.readouterr().out
+    assert "Could not start a browser" in out and "Microsoft Edge or Google Chrome" in out
+    assert "demo server" not in out
+    assert fake_browser.instances[0].closed
+
+
 def test_unexpected_error_prints_totals(tmp_path, monkeypatch, capsys, fake_browser):
     ledger_at(tmp_path, monkeypatch, '{"total_usd": 1.25}')
 

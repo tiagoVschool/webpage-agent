@@ -7,7 +7,8 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
-from webpage_agent.config import HIGHLIGHT_MS, MAX_SNAPSHOT_CHARS, PAGE_TOOLS_PATH
+from webpage_agent.config import (HEADED_BROWSER_CHANNELS, HIGHLIGHT_MS, MAX_SNAPSHOT_CHARS,
+                                  PAGE_TOOLS_PATH)
 
 
 class BrowserActionError(Exception):
@@ -24,11 +25,23 @@ class Browser:
 
     def start(self, url: str) -> None:
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch(headless=self.headless, args=self.launch_args)
+        self._browser = self._launch()
         context = self._browser.new_context(no_viewport=not self.headless)
         context.add_init_script(path=str(PAGE_TOOLS_PATH))
         self._page = context.new_page()
         self.go_to(url)
+
+    def _launch(self):
+        """Headed: first installed browser that starts (Edge, Chrome, then bundled). Headless: bundled."""
+        channels = (None,) if self.headless else HEADED_BROWSER_CHANNELS
+        error = None
+        for channel in channels:
+            try:
+                return self._pw.chromium.launch(headless=self.headless, args=self.launch_args,
+                                                channel=channel)
+            except PlaywrightError as e:
+                error = e
+        raise error
 
     def close(self) -> None:
         try:
