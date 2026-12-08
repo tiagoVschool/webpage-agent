@@ -19,6 +19,9 @@ BETAS = [
 
 MAX_SNAPSHOT_CHARS = 8000
 HIGHLIGHT_MS = 600
+# Visible runs drive an installed, signed browser first: Windows can refuse to start Playwright's
+# unsigned bundled Chromium. None = the bundled Chromium (what headless tests use).
+HEADED_BROWSER_CHANNELS = ("msedge", "chrome", None)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_SITE_DIR = PROJECT_ROOT / "demo_site"

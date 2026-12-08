@@ -12,6 +12,8 @@ py -3.14 -m venv .venv
 
 Python 3.14 works. If Playwright ever fails to install on it, create the venv with Python 3.13 instead (`py -3.13 -m venv .venv`).
 
+The visible browser window uses your installed Microsoft Edge (or Google Chrome), because Windows can refuse to start Playwright's own unsigned Chromium. The bundled Chromium is still used for the headless tests and as a last resort.
+
 ## API account and spending safety
 
 A claude.ai subscription (including a school seat) does not include Claude API access. The API uses a separate Claude Console account, paid by prepaid credits.

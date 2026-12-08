@@ -3,7 +3,9 @@ from urllib.parse import quote
 import pytest
 
 from helpers import find_id
-from webpage_agent.browser import BrowserActionError
+from playwright.sync_api import Error as PlaywrightError
+
+from webpage_agent.browser import Browser, BrowserActionError
 
 
 def test_snapshot_lists_numbered_elements(browser, demo_url):
@@ -144,3 +146,37 @@ def test_label_wrapped_inputs_use_label_text(browser, demo_url):
     assert info["autocomplete"] == "" and info["disabled"] is False
     assert browser.describe(find_id(snap, 'button "Go"'))["isSubmit"] is True
     assert browser.describe(9999) is None
+
+
+class _FakeChromium:
+    def __init__(self, working):
+        self.working, self.tried = working, []
+
+    def launch(self, headless, args=None, channel=None):
+        self.tried.append(channel)
+        if channel not in self.working:
+            raise PlaywrightError(f"BrowserType.launch: no {channel}")
+        return f"browser:{channel}"
+
+
+def _launch_with(working, headless):
+    from types import SimpleNamespace
+    b = Browser(headless=headless)
+    chromium = _FakeChromium(working)
+    b._pw = SimpleNamespace(chromium=chromium)
+    return b._launch(), chromium.tried
+
+
+def test_headed_launch_prefers_installed_edge_then_chrome():
+    assert _launch_with({"msedge"}, headless=False) == ("browser:msedge", ["msedge"])
+    assert _launch_with({"chrome"}, headless=False) == ("browser:chrome", ["msedge", "chrome"])
+    assert _launch_with({None}, headless=False) == ("browser:None", ["msedge", "chrome", None])
+
+
+def test_headless_launch_uses_bundled_browser_only():
+    assert _launch_with({None}, headless=True) == ("browser:None", [None])
+
+
+def test_launch_raises_last_error_when_nothing_starts():
+    with pytest.raises(PlaywrightError, match="no None"):
+        _launch_with(set(), headless=False)
