@@ -6,6 +6,7 @@ import anthropic
 
 from .config import (BETAS, EFFORT, MAX_STEPS, MAX_TOKENS, MODEL, RUN_LIMIT_USD,
                      TOTAL_LIMIT_USD)
+from . import credentials
 from .ledger import Ledger, estimate_cost
 from .prompts import SYSTEM_PROMPT
 from .terminal import UserAbort, UserIO
@@ -44,11 +45,15 @@ def build_request(messages: list[dict]) -> dict:
 _client = None
 
 
-def call_model_default(params: dict) -> Any:
+def _get_client() -> anthropic.Anthropic:
     global _client
     if _client is None:
-        _client = anthropic.Anthropic()
-    with _client.beta.messages.stream(**params) as s:
+        _client = anthropic.Anthropic(**credentials.client_kwargs())
+    return _client
+
+
+def call_model_default(params: dict) -> Any:
+    with _get_client().beta.messages.stream(**params) as s:
         return s.get_final_message()
 
 
@@ -114,6 +119,7 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
     except UserAbort:
         return done("aborted", "Stopped by the user.")
     except anthropic.AnthropicError as e:
-        return done("api_error", f"API call failed: {e}. Check that you're signed in "
+        return done("api_error", f"API call failed: {e}. Check that your API key is saved "
+                    "(python -m webpage_agent.key set), that you're signed in "
                     "(ant auth login) or that ANTHROPIC_API_KEY is set, and that the "
                     "account has credits.")
