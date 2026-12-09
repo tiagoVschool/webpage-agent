@@ -372,3 +372,13 @@ def test_extension_page_error_is_a_fixed_tool_error():
     eb = ExtensionBrowser(ch, "http://127.0.0.1:8000/")
     out = ToolExecutor(eb, FakeIO(), "http://127.0.0.1:8000/", "buy milk").execute("read_page", {})
     assert out.is_error and out.content == FIXED_ERROR
+
+
+def test_tool_result_says_when_an_action_opened_a_new_tab(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote(
+        f'<a href="{demo_url}/cart.html" target="_blank">Open cart in a new tab</a>'))
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Open cart in a new tab"')})
+    assert out.content.startswith("The last action opened a new tab")
+    assert "# Your cart" in out.content
+    assert "opened a new tab" not in ex.execute("read_page", {}).content
