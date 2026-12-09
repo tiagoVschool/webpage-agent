@@ -21,3 +21,8 @@ test("settleDone", () => {
   assert.equal(settleDone({ status: "complete", msSinceLastEvent: 299 }), false);
   assert.equal(settleDone({ status: "loading", msSinceLastEvent: 5000 }), false);
 });
+
+test("settleDone with a raised quiet floor (hidden tab)", () => {
+  assert.equal(settleDone({ status: "complete", msSinceLastEvent: 1099, quietMs: 1100 }), false);
+  assert.equal(settleDone({ status: "complete", msSinceLastEvent: 1100, quietMs: 1100 }), true);
+});

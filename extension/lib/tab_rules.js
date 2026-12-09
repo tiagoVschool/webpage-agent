@@ -10,6 +10,7 @@ export function goBackTarget({ canGoBack, openerTabId, openerExists }) {
   return "stay";
 }
 
-export function settleDone({ status, msSinceLastEvent }) {
-  return status === "complete" && msSinceLastEvent >= 300;
+// quietMs is raised for a hidden tab, whose timers Chrome slows down.
+export function settleDone({ status, msSinceLastEvent, quietMs = 300 }) {
+  return status === "complete" && msSinceLastEvent >= quietMs;
 }

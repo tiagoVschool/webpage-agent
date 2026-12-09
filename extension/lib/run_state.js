@@ -25,7 +25,7 @@ export function needsPermission(url, grantedOrigins) {
   return !grantedOrigins.includes(originOf(url));
 }
 
-const COMMANDS = new Set(["snapshot", "describe", "pageInfo", "click", "type", "select", "scroll", "go_back", "go_to", "text"]);
+const COMMANDS = new Set(["snapshot", "describe", "pageInfo", "click", "type", "select", "scroll", "go_back", "go_to"]);
 const PANEL = new Set(["narrate", "ask", "confirm", "wait_for_user"]);
 
 export function routeHostMessage(msg) {

@@ -5,8 +5,14 @@ import { shouldAdoptTab, goBackTarget, settleDone } from "./lib/tab_rules.js";
 
 export const NATIVE_HOST_NAME = "com.webpage_agent.host";
 const SETTLE_CAP_MS = 10000;
+const QUIET_MS = 300;
+const HIDDEN_QUIET_MS = 1100; // Chrome runs a hidden tab's timers about once a second
 const HIGHLIGHT_MS = 600;
-const FORBIDDEN_MSG = "this page is an account or settings page; the agent may not act here";
+const FORBIDDEN_MSG = "This is an account or settings page; the agent may not act here. "
+  + "Use go_back, or wait_for_user if the user needs to do something here.";
+const FORBIDDEN_TARGET_MSG = "that address is an account or settings page; the agent may not open it";
+const NO_ANSWER_MSG = "the page did not respond";
+const HIDDEN_TIP = "Tip: keep the agent's tab visible while it works — Chrome slows down background tabs.";
 
 // Python snake_case fields -> positional page_tools arguments (element ids are element_id, never the request id).
 const PAGE_ARGS = {
@@ -20,13 +26,17 @@ const PAGE_ARGS = {
 };
 const READ_ONLY = new Set(["snapshot", "describe", "pageInfo"]);
 
-export const settings = { permissionTimeoutMs: 15000 };
+// commandBudgetMs keeps every reply inside the host's 30 s wait; pageTimeoutMs caps one executeScript.
+export const settings = { permissionTimeoutMs: 15000, commandBudgetMs: 28000, pageTimeoutMs: 20000 };
 
 let native = null;
-let panel = null;
+let runPanel = null; // the panel port that started the current run; only it steers the run
 let agentTabId = null;
 let startTabId = null;
 let ownedTabs = new Set();
+let keptTabs = new Set(); // tabs with autoDiscardable turned off for this run
+let runApprovedOrigins = new Set(); // origins the user allowed in this run (Chrome keeps grants forever)
+let hiddenTipSent = false;
 let acting = false;
 let pendingAdopt = null;
 let adopted = false;
@@ -39,7 +49,8 @@ let lastTabEvent = 0;
 const permissionWaiters = new Map(); // origin -> [resolve]
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const toPanel = (msg) => { try { panel?.postMessage(msg); } catch { /* panel closed */ } };
+const post = (port, msg) => { try { port?.postMessage(msg); } catch { /* panel closed */ } };
+const toPanel = (msg) => post(runPanel, msg);
 const toHost = (msg) => { try { native?.postMessage(msg); } catch { /* host gone */ } };
 
 // Ends the current run's claim on the worker: in-flight commands drop their work, waits are denied.
@@ -50,12 +61,28 @@ function supersede() {
   all.forEach((resolve) => resolve(false));
 }
 
+// Best effort: Chrome may discard a background tab to save memory, which would lose the agent's page.
+function setDiscardable(tabId, value) {
+  try { chrome.tabs.update(tabId, { autoDiscardable: value })?.catch?.(() => {}); } catch { /* tab gone */ }
+}
+function keepTab(tabId) {
+  keptTabs.add(tabId);
+  setDiscardable(tabId, false);
+}
+function releaseTabs() {
+  const ids = [...keptTabs];
+  keptTabs.clear();
+  ids.forEach((id) => setDiscardable(id, true));
+}
+
 // ---- panel -> worker -------------------------------------------------------
 
-export function handlePanelMessage(msg) {
-  switch (msg && msg.type) {
-    case "start": return startRun(msg);
-    case "stop": stopped = true; supersede(); return toHost(msg);
+export function handlePanelMessage(msg, port) {
+  const type = msg && msg.type;
+  if (type === "start") return startRun(msg, port);
+  if (runPanel && port !== runPanel) return undefined; // another panel can't steer this run
+  switch (type) {
+    case "stop": stopped = true; supersede(); releaseTabs(); return toHost(msg);
     case "answer": case "confirm_result": case "user_done":
       return toHost(msg);
     case "permission_result": {
@@ -68,30 +95,39 @@ export function handlePanelMessage(msg) {
   }
 }
 
-function startRun({ goal, tabId, url }) {
+function startRun({ goal, tabId, url }, port) {
   const decision = startDecision(url);
   if (!decision.ok) {
-    return toPanel({ type: "finished", status: "error", summary: decision.message });
+    return post(port, { type: "finished", status: "error", summary: decision.message });
+  }
+  if (native && !ended && runPanel && runPanel !== port) {
+    toPanel({ type: "finished", status: "stopped", summary: "A new run was started from another window." });
   }
   supersede();
+  releaseTabs();
   stopped = false;
   if (native) { const old = native; native = null; try { old.disconnect(); } catch { /* already gone */ } }
+  runPanel = port;
   agentTabId = tabId;
   startTabId = tabId;
   ownedTabs = new Set([tabId]);
+  runApprovedOrigins = new Set([originOf(url)]);
+  hiddenTipSent = false;
   tabGone = false;
   acting = false;
   pendingAdopt = null;
   adopted = false;
   busy = false;
   ended = false;
-  const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
-  native = port;
-  port.onMessage.addListener((m) => { if (native === port) handleHostMessage(m); });
-  port.onDisconnect.addListener(() => {
-    if (native !== port) return;
+  keepTab(tabId);
+  const host = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  native = host;
+  host.onMessage.addListener((m) => { if (native === host) handleHostMessage(m); });
+  host.onDisconnect.addListener(() => {
+    if (native !== host) return;
     native = null;
     supersede();
+    releaseTabs();
     if (ended) return; // the host exits after "finished"; that is a normal end
     ended = true;
     const reason = chrome.runtime.lastError?.message || "unknown reason";
@@ -106,14 +142,14 @@ function onPanelConnect(port) {
     try { port.disconnect(); } catch { /* ignore */ }
     return;
   }
-  panel = port;
-  port.onMessage.addListener(handlePanelMessage);
+  port.onMessage.addListener((m) => handlePanelMessage(m, port));
   port.onDisconnect.addListener(() => {
-    if (panel !== port) return; // an older panel closing must not end the current run
-    panel = null;
+    if (port !== runPanel) return; // only the panel that started the run ends it by closing
+    runPanel = null;
     const n = native;
     native = null; // so the disconnect below is not reported as unexpected
     supersede();
+    releaseTabs();
     if (n) { try { n.disconnect(); } catch { /* already gone */ } }
   });
 }
@@ -129,12 +165,12 @@ export function handleHostMessage(msg) {
       () => { if (token === runToken) toHost({ type: "reply", id: msg.id, ok: false, error_kind: "page" }); },
     );
   } else if (route === "panel" || route === "status" || route === "finished") {
-    if (route === "finished") ended = true;
+    if (route === "finished") { ended = true; releaseTabs(); }
     toPanel(msg);
   }
 }
 
-// Resolves true/false, or "timeout".
+// Resolves true/false, or "timeout" (and then withdraws the panel's prompt).
 function askPermission(origin) {
   return new Promise((resolve) => {
     let timer;
@@ -145,6 +181,7 @@ function askPermission(origin) {
     timer = setTimeout(() => {
       const cur = permissionWaiters.get(origin) || [];
       permissionWaiters.set(origin, cur.filter((f) => f !== done));
+      toPanel({ type: "permission_cancel", origin });
       resolve("timeout");
     }, settings.permissionTimeoutMs);
     toPanel({ type: "permission", origin });
@@ -157,42 +194,74 @@ async function isGranted(origin) {
 
 const fail = (error, error_kind = "action") => ({ ok: false, error_kind, error });
 
-async function ensureInjected(tabId) {
-  const [{ result }] = await chrome.scripting.executeScript({
+class PageTimeout extends Error {}
+
+// executeScript can hang (a frozen or busy page): give up after ms, or settings.pageTimeoutMs.
+function runScript(injection, ms) {
+  let timer;
+  const limit = Math.max(0, Math.min(settings.pageTimeoutMs, ms));
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new PageTimeout()), limit); });
+  return Promise.race([chrome.scripting.executeScript(injection), timeout]).finally(() => clearTimeout(timer));
+}
+
+// The checks below run in the page, so they can't share code with this file.
+async function ensureInjected(tabId, ms) {
+  const [{ result }] = await runScript({
     target: { tabId }, world: "ISOLATED", args: ["__check"],
-    func: () => !!window.__agent,
-  });
+    func: () => typeof window.__agent?.snapshot === "function",
+  }, ms);
   if (!result) {
-    await chrome.scripting.executeScript({ target: { tabId }, world: "ISOLATED", files: ["page_tools.js"] });
+    await runScript({ target: { tabId }, world: "ISOLATED", files: ["page_tools.js"] }, ms);
   }
 }
 
-function callPage(tabId, name, args) {
-  return chrome.scripting.executeScript({
+function callPage(tabId, name, args, ms) {
+  return runScript({
     target: { tabId }, world: "ISOLATED", args: [name, args],
-    func: (n, a) => (window.__agent ? window.__agent[n](...a) : { __missing: true }),
-  }).then(([r]) => r.result);
+    func: (n, a) => (typeof window.__agent?.snapshot === "function" ? window.__agent[n](...a) : { __missing: true }),
+  }, ms).then(([r]) => r.result);
 }
 
-async function settle(tabId) {
+// True when the page itself says it is hidden (e.g. its window is minimised). Unknown counts as visible.
+async function pageHidden(tabId, ms) {
+  try {
+    const [{ result }] = await runScript({
+      target: { tabId }, world: "ISOLATED", args: ["__visibility"],
+      func: () => document.visibilityState,
+    }, ms);
+    return result !== "visible";
+  } catch {
+    return false;
+  }
+}
+
+async function settle(tabId, quietMs, deadline) {
   const start = Date.now();
+  const end = Math.min(start + SETTLE_CAP_MS, deadline);
   lastTabEvent = start;
-  while (Date.now() - start < SETTLE_CAP_MS) {
+  while (Date.now() < end) {
     await sleep(50);
     let status;
     try { status = (await chrome.tabs.get(tabId)).status; } catch { return; }
-    if (settleDone({ status, msSinceLastEvent: Date.now() - lastTabEvent })) return;
+    if (settleDone({ status, msSinceLastEvent: Date.now() - lastTabEvent, quietMs })) return;
   }
 }
 
-async function goBack(tabId, alive) {
+// touchPage false: the page is one the agent may not act on, so no script runs there; Chrome decides.
+async function goBack(tabId, alive, touchPage, ms) {
   const tab = await chrome.tabs.get(tabId);
   if (!alive()) return;
-  const [{ result: canGoBack }] = await chrome.scripting.executeScript({
-    target: { tabId }, world: "ISOLATED", args: ["__canGoBack"],
-    func: () => history.length > 1,
-  });
-  if (!alive()) return;
+  let canGoBack = null;
+  if (touchPage) {
+    [{ result: canGoBack }] = await runScript({
+      target: { tabId }, world: "ISOLATED", args: ["__canGoBack"],
+      func: () => history.length > 1,
+    }, ms);
+    if (!alive()) return;
+  } else {
+    try { await chrome.tabs.goBack(tabId); return; } catch { canGoBack = false; } // rejects with no history
+    if (!alive()) return;
+  }
   // Only leave a tab the agent adopted this run, and only for an opener it already controlled.
   let openerTabId;
   let openerExists = false;
@@ -217,6 +286,7 @@ function adoptPending() {
   if (pendingAdopt === null) return false;
   agentTabId = pendingAdopt;
   ownedTabs.add(pendingAdopt);
+  keepTab(pendingAdopt);
   adopted = true;
   pendingAdopt = null;
   return true;
@@ -225,6 +295,8 @@ function adoptPending() {
 // msg is the host's flat message: {type: <command>, id, ...fields}. Returns null when the run was superseded.
 export async function runCommand(msg) {
   const { id, type: name } = msg;
+  const deadline = Date.now() + settings.commandBudgetMs; // every wait below fits in what is left
+  const left = () => deadline - Date.now();
   const reply = (fields) => ({ type: "reply", id, opened_new_tab: adopted, ...fields });
   if (stopped) return { type: "reply", id, opened_new_tab: false, ...fail("the run was stopped") };
   if (busy) return { type: "reply", id, opened_new_tab: false, ...fail("busy", "page") };
@@ -237,10 +309,12 @@ export async function runCommand(msg) {
     try { url = (await chrome.tabs.get(agentTabId)).url; } catch { /* tab gone */ }
     return reply({ ...fields, ...(url === undefined ? {} : { url }) });
   };
+  // go_back and go_to leave the page without touching it, so they may leave an account/settings page.
+  const leaves = name === "go_back" || name === "go_to";
   // Returns an error reply for a page the agent may not act on, else null.
   const refuse = (tab) => {
     if (!startDecision(tab.url).ok || !originOf(tab.url)) return fail("this page can't be used by the agent");
-    if (isForbiddenUrl(tab.url)) return fail(FORBIDDEN_MSG);
+    if (!leaves && isForbiddenUrl(tab.url)) return fail(FORBIDDEN_MSG);
     return null;
   };
   adopted = false;
@@ -249,12 +323,14 @@ export async function runCommand(msg) {
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
     const isAction = !READ_ONLY.has(name);
     const tabId = agentTabId;
-    const tab = await chrome.tabs.get(tabId);
+    let tab = await chrome.tabs.get(tabId);
     if (!alive()) return null;
     const origin = originOf(tab.url);
     const refused = refuse(tab);
     if (refused) return await withUrl(refused);
-    if (!(await isGranted(origin))) {
+    // Only go_back/go_to get here on a forbidden page: no permission is asked for such a page.
+    const forbiddenHere = isForbiddenUrl(tab.url);
+    if (!forbiddenHere && (!runApprovedOrigins.has(origin) || !(await isGranted(origin)))) {
       if (!alive()) return null;
       const answer = await askPermission(origin);
       if (!alive()) return null;
@@ -263,30 +339,43 @@ export async function runCommand(msg) {
         return await withUrl(fail("permission denied for " + origin));
       }
       if (!alive()) return null;
+      runApprovedOrigins.add(origin);
       // The page may have moved during the wait: re-check against what is there now.
-      const now = await chrome.tabs.get(tabId);
+      tab = await chrome.tabs.get(tabId);
       if (!alive()) return null;
-      const refusedNow = refuse(now);
+      const refusedNow = refuse(tab);
       if (refusedNow) return await withUrl(refusedNow);
-      if (originOf(now.url) !== origin) return await withUrl(fail("the page changed while waiting for permission"));
+      if (originOf(tab.url) !== origin) return await withUrl(fail("the page changed while waiting for permission"));
     }
     if (!alive()) return null;
     if (tabGone || agentTabId !== tabId) return reply(fail("the tab is gone", "tab_gone"));
 
+    // A hidden tab runs slowly: give it longer to settle, and tell the user once per run.
+    const touchesPage = !!PAGE_ARGS[name] || (name === "go_back" && !forbiddenHere);
+    const hidden = tab.active === false || (touchesPage && await pageHidden(tabId, left()));
+    if (!alive()) return null;
+    if (hidden && !hiddenTipSent) { hiddenTipSent = true; toPanel({ type: "narrate", text: HIDDEN_TIP }); }
+    const quietMs = hidden ? HIDDEN_QUIET_MS : QUIET_MS;
+    const settleAll = async () => {
+      adoptIfAlive();
+      await settle(agentTabId, quietMs, deadline);
+      if (adoptIfAlive()) await settle(agentTabId, quietMs, deadline); // a tab adopted late has not been waited for yet
+    };
+
     let result;
     if (name === "go_back") {
       acting = true;
-      await goBack(tabId, alive);
+      await goBack(tabId, alive, !forbiddenHere, left());
     } else if (name === "go_to") {
       if (!startDecision(msg.url).ok) return await withUrl(fail("that address can't be opened"));
-      if (isForbiddenUrl(msg.url)) return await withUrl(fail(FORBIDDEN_MSG));
+      if (isForbiddenUrl(msg.url)) return await withUrl(fail(FORBIDDEN_TARGET_MSG));
       acting = true;
       await chrome.tabs.update(tabId, { url: msg.url });
     } else if (PAGE_ARGS[name]) {
-      await ensureInjected(tabId);
+      await ensureInjected(tabId, left());
       if (!alive()) return null;
       if (name === "click") {
-        await callPage(tabId, "highlight", [msg.element_id, HIGHLIGHT_MS]);
+        await callPage(tabId, "highlight", [msg.element_id, HIGHLIGHT_MS], left());
         await sleep(HIGHLIGHT_MS);
         if (!alive()) return null;
       }
@@ -295,8 +384,9 @@ export async function runCommand(msg) {
       if (!alive()) return null;
       const bad = refuse(now) || (originOf(now.url) !== origin ? fail("the page changed while waiting for permission") : null);
       if (bad) return await withUrl(bad);
+      if (left() <= 0) return await withUrl(fail(NO_ANSWER_MSG, "page")); // out of time: don't start the action
       acting = true; // stays on through the settle, so a tab opened late is still the action's
-      result = await callPage(tabId, name, PAGE_ARGS[name](msg));
+      result = await callPage(tabId, name, PAGE_ARGS[name](msg), left());
       if (!alive()) return null;
       if (result && result.__missing) return await withUrl(fail("the browser action failed", "page"));
       if (isAction && (typeof result !== "object" || result === null)) {
@@ -304,9 +394,7 @@ export async function runCommand(msg) {
       }
       if (result && result.ok === false) {
         const error = typeof result.error === "string" ? result.error : "action failed";
-        adoptIfAlive();
-        await settle(agentTabId);
-        if (adoptIfAlive()) await settle(agentTabId);
+        await settleAll();
         if (!alive()) return null;
         return await withUrl(fail(error));
       }
@@ -314,19 +402,21 @@ export async function runCommand(msg) {
       return await withUrl(fail("unknown command " + name, "page"));
     }
     if (!alive()) return null;
+    // Past the deadline the settles return at once: the reply then says what happened so far.
     if (isAction) {
-      adoptIfAlive();
-      await settle(agentTabId);
-      if (adoptIfAlive()) await settle(agentTabId); // a tab adopted late has not been waited for yet
+      await settleAll();
       if (!alive()) return null;
-      if (PAGE_ARGS[name]) { try { await ensureInjected(agentTabId); } catch { /* next command re-injects */ } }
+      if (PAGE_ARGS[name] && left() > 0) {
+        try { await ensureInjected(agentTabId, left()); } catch { /* next command re-injects */ }
+      }
     }
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
     return await withUrl(isAction && result === undefined ? { ok: true } : { ok: true, result });
-  } catch {
+  } catch (e) {
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
+    if (e instanceof PageTimeout) return await withUrl(fail(NO_ANSWER_MSG, "page"));
     return await withUrl(fail("the browser action failed", "page"));
   } finally {
     if (alive()) { acting = false; busy = false; }
@@ -343,6 +433,7 @@ function onTabCreated(tab) {
 
 function onTabRemoved(tabId) {
   ownedTabs.delete(tabId);
+  keptTabs.delete(tabId);
   if (tabId === agentTabId) tabGone = true;
 }
 

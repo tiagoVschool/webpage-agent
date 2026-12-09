@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+const FORBIDDEN = "This is an account or settings page; the agent may not act here. "
+  + "Use go_back, or wait_for_user if the user needs to do something here.";
+const TIP = "Tip: keep the agent's tab visible while it works — Chrome slows down background tabs.";
+
 function listeners() {
   const fns = [];
   return { addListener: (f) => fns.push(f), fire: (...a) => fns.map((f) => f(...a)), fns };
@@ -14,8 +18,10 @@ function makeChrome(opts = {}) {
     tabs_: { 1: { id: 1, url: "https://shop.test/cart", status: "complete" } },
     removedTabs: [],
     updates: [],
+    discardable: [], // [tabId, autoDiscardable] in call order
     pageResult: opts.pageResult ?? { text: "SNAP" },
     injected: true,
+    visibility: "visible",
     lastError: undefined,
   };
   const mkPort = () => {
@@ -41,6 +47,7 @@ function makeChrome(opts = {}) {
         if (opts.scriptThrows) throw new Error("Frame was removed");
         if (inj.files) { c.injected = true; return [{ result: undefined }]; }
         if (inj.args && inj.args[0] === "__check") return [{ result: c.injected }];
+        if (inj.args && inj.args[0] === "__visibility") return [{ result: c.visibility }];
         if (inj.args && inj.args[0] === "__canGoBack") await opts.onBack?.(c);
         if (inj.args && inj.args[0] === "__canGoBack") return [{ result: opts.canGoBack ?? false }];
         await opts.onPageCall?.(c, inj);
@@ -53,8 +60,18 @@ function makeChrome(opts = {}) {
         if (!c.tabs_[id]) throw new Error("No tab with id " + id);
         return c.tabs_[id];
       },
-      async update(id, props) { await opts.onUpdate?.(c, id, props); c.updates.push([id, props]); if (props.url) c.tabs_[id].url = props.url; return c.tabs_[id]; },
-      async goBack(id) { c.wentBack = id; },
+      async update(id, props) {
+        if (Object.keys(props).length === 1 && "autoDiscardable" in props) {
+          c.discardable.push([id, props.autoDiscardable]);
+          if (!c.tabs_[id]) throw new Error("No tab with id " + id);
+          return c.tabs_[id];
+        }
+        await opts.onUpdate?.(c, id, props); c.updates.push([id, props]); if (props.url) c.tabs_[id].url = props.url; return c.tabs_[id];
+      },
+      async goBack(id) {
+        if (opts.goBackThrows) throw new Error("Cannot find a next page in history.");
+        c.wentBack = id;
+      },
       async remove(id) { c.removedTabs.push(id); delete c.tabs_[id]; },
     },
     sidePanel: { setPanelBehavior(o) { c.panelBehavior = o; return Promise.resolve(); } },
@@ -77,6 +94,21 @@ async function load(opts) {
 const flush = () => new Promise((r) => setTimeout(r, 20));
 const sendHost = (c, msg) => c.native.onMessage.fire(msg);
 const lastReply = (c) => c.native.sent.filter((m) => m.type === "reply").at(-1);
+function connectPanel(c) {
+  const p = c.mkPort();
+  p.name = "panel";
+  p.sender = { url: "chrome-extension://abc/sidepanel.html" };
+  c.chrome.runtime.onConnect.fire(p);
+  return p;
+}
+// Fake-timer helper: advance in small steps, letting promise chains run between them.
+async function advance(t, ms, step = 50) {
+  for (let done = 0; done < ms; done += step) {
+    t.mock.timers.tick(Math.min(step, ms - done));
+    await new Promise((r) => setImmediate(r));
+  }
+}
+const timed = async (fn) => { const t0 = Date.now(); const r = await fn(); return [r, Date.now() - t0]; };
 
 async function started(opts) {
   const c = await load(opts);
@@ -152,7 +184,7 @@ test("account pages are refused without prompting", async () => {
   await flush();
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "this page is an account or settings page; the agent may not act here");
+  assert.equal(r.error, FORBIDDEN);
   assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
 });
 
@@ -339,6 +371,30 @@ test("the permission wait times out", async () => {
   c.mod.settings.permissionTimeoutMs = 25000;
 });
 
+test("F5: an expired permission wait withdraws the panel's prompt", async () => {
+  const c = await started({ granted: [] });
+  c.mod.settings.permissionTimeoutMs = 50;
+  sendHost(c, { type: "snapshot", id: 34, max_chars: 10 });
+  await new Promise((r) => setTimeout(r, 150));
+  const asks = c.panel.sent.filter((m) => m.type === "permission" || m.type === "permission_cancel");
+  assert.deepEqual(asks, [
+    { type: "permission", origin: "https://shop.test" },
+    { type: "permission_cancel", origin: "https://shop.test" },
+  ]);
+});
+
+test("F5: an answered permission prompt is not withdrawn", async () => {
+  const c = await started({ granted: [] });
+  c.mod.settings.permissionTimeoutMs = 100;
+  sendHost(c, { type: "snapshot", id: 35, max_chars: 10 });
+  await flush();
+  c.granted.add("https://shop.test");
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(lastReply(c).ok, true);
+  assert.ok(!c.panel.sent.some((m) => m.type === "permission_cancel"));
+});
+
 test("go_back from the start tab never leaves it for a foreign opener", async () => {
   const c = await started({ canGoBack: false });
   c.tabs_[1].openerTabId = 4;
@@ -489,7 +545,7 @@ test("C: the page moving to an account page during the permission wait is refuse
   await flush();
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "this page is an account or settings page; the agent may not act here");
+  assert.equal(r.error, FORBIDDEN);
   assert.ok(!c.scripts.some((s) => s.args && s.args[0] === "snapshot"));
 });
 
@@ -547,16 +603,70 @@ test("F: a stale command's finally does not clear the new run's acting flag", as
   assert.equal(r.opened_new_tab, true);
 });
 
-test("G: closing a non-current panel does not end the run", async () => {
+test("F1: host messages go to the panel that started the run, not a later one", async () => {
   const c = await started();
-  const p2 = c.mkPort();
-  p2.name = "panel";
-  p2.sender = { url: "chrome-extension://abc/sidepanel.html" };
-  c.chrome.runtime.onConnect.fire(p2);
-  c.panel.onDisconnect.fire(c.panel);
+  const other = connectPanel(c);
+  sendHost(c, { type: "narrate", text: "hi" });
+  sendHost(c, { type: "status", cost_usd: 1, total_usd: 2, limit_usd: 3 });
+  assert.deepEqual(c.panel.sent.slice(-2), [
+    { type: "narrate", text: "hi" }, { type: "status", cost_usd: 1, total_usd: 2, limit_usd: 3 },
+  ]);
+  assert.deepEqual(other.sent, []);
+});
+
+test("F1: closing another panel does not end the run; closing the starting panel does", async () => {
+  const c = await started();
+  const other = connectPanel(c);
+  other.onDisconnect.fire(other);
   assert.equal(c.native.disconnected, false);
-  p2.onDisconnect.fire(p2);
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 1 });
+  await flush();
+  assert.equal(lastReply(c).ok, true);
+  c.panel.onDisconnect.fire(c.panel);
   assert.equal(c.native.disconnected, true);
+});
+
+test("F1: during a run, messages from another panel are ignored", async () => {
+  const c = await started({ granted: [] });
+  const other = connectPanel(c);
+  for (const m of [{ type: "stop" }, { type: "answer", id: 1, text: "x" },
+    { type: "confirm_result", id: 2, allowed: true }, { type: "user_done", id: 3 }]) {
+    other.onMessage.fire(m);
+  }
+  assert.deepEqual(c.native.sent.map((m) => m.type), ["start"]);
+  sendHost(c, { type: "snapshot", id: 4, max_chars: 1 });
+  await flush();
+  assert.deepEqual(c.panel.sent.at(-1), { type: "permission", origin: "https://shop.test" });
+  c.granted.add("https://shop.test");
+  other.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await flush();
+  assert.equal(lastReply(c), undefined); // the other panel can't answer the prompt
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await flush();
+  assert.equal(lastReply(c).ok, true); // and its stop didn't stop the run
+});
+
+test("F1: a start from another panel takes the run over and tells the old panel", async () => {
+  const c = await started();
+  const oldNative = c.native;
+  const other = connectPanel(c);
+  other.onMessage.fire({ type: "start", goal: "g2", tabId: 1, url: "https://shop.test/cart" });
+  await flush();
+  assert.equal(oldNative.disconnected, true);
+  assert.equal(c.panel.sent.at(-1).type, "finished");
+  sendHost(c, { type: "narrate", text: "new run" });
+  assert.deepEqual(other.sent.at(-1), { type: "narrate", text: "new run" });
+  assert.notDeepEqual(c.panel.sent.at(-1), { type: "narrate", text: "new run" });
+  c.panel.onDisconnect.fire(c.panel); // the old panel closing doesn't end the new run
+  assert.equal(c.native.disconnected, false);
+});
+
+test("F1: a refused start is answered on the panel that asked", async () => {
+  const c = await load();
+  const other = connectPanel(c);
+  other.onMessage.fire({ type: "start", goal: "g", tabId: 1, url: "chrome://newtab/" });
+  assert.equal(other.sent.at(-1).type, "finished");
+  assert.deepEqual(c.panel.sent, []);
 });
 
 test("R3-1: a stop during go_back's update means no remove", async () => {
@@ -578,7 +688,7 @@ test("R3-2: the page moving to an account route during the highlight wait is ref
   await new Promise((r) => setTimeout(r, 1000));
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "this page is an account or settings page; the agent may not act here");
+  assert.equal(r.error, FORBIDDEN);
   assert.ok(!c.scripts.some((x) => x.args && x.args[0] === "click"));
 });
 
@@ -594,4 +704,237 @@ test("R3-3: a tab adopted after settle is settled before the reply", async () =>
   const r = await c.mod.runCommand({ type: "scroll", id: 92, direction: "down" });
   assert.equal(r.opened_new_tab, true);
   assert.equal(r.url, "https://shop.test/loaded");
+});
+
+// ---- F2: hidden agent tab -------------------------------------------------
+
+test("F2: a hidden agent tab waits 1100 ms of quiet, and the tip is sent once per run", async () => {
+  const c = await started();
+  c.tabs_[1].active = false;
+  const [r1, ms1] = await timed(() => c.mod.runCommand({ type: "scroll", id: 1, direction: "down" }));
+  assert.equal(r1.ok, true);
+  assert.ok(ms1 >= 1100, `hidden tab settled after ${ms1} ms`);
+  await c.mod.runCommand({ type: "scroll", id: 2, direction: "down" });
+  assert.deepEqual(c.panel.sent.filter((m) => m.type === "narrate"), [{ type: "narrate", text: TIP }]);
+  c.panel.onMessage.fire({ type: "start", goal: "g", tabId: 1, url: "https://shop.test/cart" });
+  await flush();
+  await c.mod.runCommand({ type: "snapshot", id: 3, max_chars: 1 });
+  assert.equal(c.panel.sent.filter((m) => m.type === "narrate").length, 2); // once per run
+});
+
+test("F2: a visible tab keeps the 300 ms floor; a page reporting itself hidden gets 1100 ms", async () => {
+  const c = await started();
+  const [, visibleMs] = await timed(() => c.mod.runCommand({ type: "scroll", id: 1, direction: "down" }));
+  assert.ok(visibleMs < 1000, `visible tab settled after ${visibleMs} ms`);
+  assert.ok(!c.panel.sent.some((m) => m.type === "narrate"));
+  c.visibility = "hidden"; // e.g. a minimised window: the tab is still its window's active tab
+  const [, hiddenMs] = await timed(() => c.mod.runCommand({ type: "scroll", id: 2, direction: "down" }));
+  assert.ok(hiddenMs >= 1100, `hidden page settled after ${hiddenMs} ms`);
+  const check = c.scripts.find((s) => s.args && s.args[0] === "__visibility");
+  assert.equal(check.world, "ISOLATED");
+  assert.deepEqual(c.panel.sent.filter((m) => m.type === "narrate"), [{ type: "narrate", text: TIP }]);
+});
+
+test("F2: the run's tabs are kept from being discarded until the run finishes", async () => {
+  const c = await adoptedSetup();
+  assert.deepEqual(c.discardable, [[1, false], [9, false]]);
+  sendHost(c, { type: "finished", status: "done", summary: "s", cost_usd: 0, total_usd: 0 });
+  await flush();
+  assert.deepEqual(c.discardable.slice(2).sort(), [[1, true], [9, true]]);
+});
+
+test("F2: stop restores discarding", async () => {
+  const c = await started();
+  c.panel.onMessage.fire({ type: "stop" });
+  await flush();
+  assert.deepEqual(c.discardable, [[1, false], [1, true]]);
+});
+
+test("F2: closing the panel restores discarding, and a failed update is ignored", async () => {
+  const c = await started();
+  delete c.tabs_[1]; // the tab is already gone: the update rejects, quietly
+  c.panel.onDisconnect.fire(c.panel);
+  await flush();
+  assert.deepEqual(c.discardable, [[1, false], [1, true]]);
+});
+
+test("F2: an unexpected native disconnect restores discarding", async () => {
+  const c = await started();
+  c.native.onDisconnect.fire(c.native);
+  await flush();
+  assert.deepEqual(c.discardable, [[1, false], [1, true]]);
+});
+
+// ---- F3: leaving forbidden pages ------------------------------------------
+
+test("F3: on an account page every command but go_back and go_to is refused, with advice", async () => {
+  const c = await started();
+  c.tabs_[1].url = "https://shop.test/account/x";
+  const cmds = [
+    { type: "snapshot", max_chars: 1 }, { type: "describe", element_id: 1 }, { type: "pageInfo" },
+    { type: "click", element_id: 1 }, { type: "type", element_id: 1, text: "x", press_enter: false },
+    { type: "select", element_id: 1, option: "a" }, { type: "scroll", direction: "down" },
+  ];
+  for (const [i, cmd] of cmds.entries()) {
+    const r = await c.mod.runCommand({ ...cmd, id: i });
+    assert.deepEqual([r.ok, r.error_kind, r.error], [false, "action", FORBIDDEN], cmd.type);
+  }
+  assert.equal(c.scripts.length, 0);
+});
+
+test("F3: go_back leaves an account page without touching it or asking for its origin", async () => {
+  const c = await started();
+  c.tabs_[1].url = "https://accounts.shop.test/login"; // an origin the user never allowed
+  const r = await c.mod.runCommand({ type: "go_back", id: 1 });
+  assert.equal(r.ok, true);
+  assert.equal(c.wentBack, 1);
+  assert.equal(c.scripts.length, 0);
+  assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+});
+
+test("F3: go_back from an account page with no history stays put", async () => {
+  const c = await started({ goBackThrows: true });
+  c.tabs_[1].url = "https://shop.test/settings";
+  const r = await c.mod.runCommand({ type: "go_back", id: 1 });
+  assert.equal(r.ok, true);
+  assert.equal(r.url, "https://shop.test/settings");
+  assert.deepEqual(c.removedTabs, []);
+});
+
+test("F3: go_back from an adopted account page with no history returns to its opener", async () => {
+  const c = await adoptedSetup({ goBackThrows: true });
+  c.tabs_[9].url = "https://accounts.shop.test/x";
+  const r = await c.mod.runCommand({ type: "go_back", id: 2 });
+  assert.deepEqual(c.removedTabs, [9]);
+  assert.equal(r.url, "https://shop.test/cart");
+});
+
+test("F3: go_to from an account page may open an ordinary page, never another account page", async () => {
+  const c = await started({ granted: [] });
+  c.tabs_[1].url = "https://shop.test/account/x";
+  const bad = await c.mod.runCommand({ type: "go_to", id: 1, url: "https://shop.test/settings" });
+  assert.deepEqual([bad.ok, bad.error_kind], [false, "action"]);
+  assert.deepEqual(c.updates, []);
+  const good = await c.mod.runCommand({ type: "go_to", id: 2, url: "https://shop.test/ok" });
+  assert.equal(good.ok, true);
+  assert.equal(good.url, "https://shop.test/ok");
+  assert.deepEqual(c.updates, [[1, { url: "https://shop.test/ok" }]]);
+  assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+  assert.equal(c.scripts.length, 0);
+});
+
+// ---- F4: overall budget per command ---------------------------------------
+
+test("F4: a command replies within its 28 s budget even when every wait runs long", async (t) => {
+  const c = await started({ granted: [] });
+  c.tabs_[1].status = "loading"; // never finishes loading
+  c.tabs_[9] = { id: 9, url: "https://shop.test/new", status: "loading" };
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "click", id: 100, element_id: 3 });
+  await advance(t, 14900); // the permission prompt is answered just before it expires
+  c.granted.add("https://shop.test");
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await advance(t, 1100); // highlight, click; the first settle is running
+  assert.ok(c.scripts.some((s) => s.args && s.args[0] === "click"));
+  c.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 }); // opened during that settle: a second settle follows
+  await advance(t, 11800); // 27.8 s after receipt
+  assert.equal(lastReply(c), undefined);
+  await advance(t, 300); // 28.1 s: without the budget the second settle would run to 35.5 s
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.url, r.opened_new_tab], [100, true, "https://shop.test/new", true]);
+});
+
+// ---- F7: per-run origin approval ------------------------------------------
+
+test("F7: a site Chrome already allowed is still asked about once in each run", async () => {
+  const c = await started({ granted: ["https://shop.test", "https://other.test"] });
+  const asks = () => c.panel.sent.filter((m) => m.type === "permission").length;
+  c.tabs_[1].url = "https://other.test/page";
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 1 });
+  await flush();
+  assert.deepEqual(c.panel.sent.at(-1), { type: "permission", origin: "https://other.test" });
+  assert.equal(lastReply(c), undefined);
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://other.test", granted: true });
+  await flush();
+  assert.equal(lastReply(c).ok, true);
+  sendHost(c, { type: "snapshot", id: 2, max_chars: 1 });
+  await flush();
+  assert.deepEqual([lastReply(c).id, lastReply(c).ok, asks()], [2, true, 1]);
+  // A new run starts with only its start site approved.
+  c.tabs_[1].url = "https://shop.test/cart";
+  c.panel.onMessage.fire({ type: "start", goal: "g", tabId: 1, url: "https://shop.test/cart" });
+  await flush();
+  sendHost(c, { type: "snapshot", id: 3, max_chars: 1 });
+  await flush();
+  assert.deepEqual([lastReply(c).id, lastReply(c).ok, asks()], [3, true, 1]);
+  c.tabs_[1].url = "https://other.test/page";
+  sendHost(c, { type: "snapshot", id: 4, max_chars: 1 });
+  await flush();
+  assert.equal(asks(), 2);
+  c.panel.onMessage.fire({ type: "stop" });
+});
+
+test("F7: Allow is re-checked with Chrome before the site is approved", async () => {
+  const c = await started();
+  c.tabs_[1].url = "https://other.test/page";
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 1 });
+  await flush();
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://other.test", granted: true }); // Chrome disagrees
+  await flush();
+  assert.equal(lastReply(c).error, "permission denied for https://other.test");
+  sendHost(c, { type: "snapshot", id: 2, max_chars: 1 });
+  await flush();
+  assert.equal(c.panel.sent.filter((m) => m.type === "permission").length, 2);
+  c.panel.onMessage.fire({ type: "stop" });
+});
+
+// ---- F8: a page element named __agent -------------------------------------
+
+test("F8: an element with id __agent is not mistaken for page_tools", async () => {
+  const c = await started();
+  await c.mod.runCommand({ type: "pageInfo", id: 1 });
+  const check = c.scripts.find((s) => s.args && s.args[0] === "__check");
+  const call = c.scripts.find((s) => s.args && s.args[0] === "pageInfo");
+  const saved = globalThis.window;
+  try {
+    globalThis.window = { __agent: { tagName: "DIV", id: "__agent" } }; // what <div id="__agent"> exposes
+    assert.equal(check.func(...check.args), false);
+    assert.deepEqual(call.func(...call.args), { __missing: true });
+    globalThis.window = { __agent: { snapshot() {}, pageInfo: (...a) => ["info", a] } };
+    assert.equal(check.func(...check.args), true);
+    assert.deepEqual(call.func(...call.args), ["info", []]);
+  } finally {
+    if (saved === undefined) delete globalThis.window; else globalThis.window = saved;
+  }
+});
+
+// ---- F9: page calls time out ----------------------------------------------
+
+test("F9: a page that never answers gets a page error after 20 s, and the worker is free again", async (t) => {
+  const c = await started({
+    onPageCall: (cc, inj) => (inj.args[0] === "snapshot" ? new Promise(() => {}) : undefined),
+  });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 1 });
+  await advance(t, 19900);
+  assert.equal(lastReply(c), undefined);
+  await advance(t, 200);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.error, r.url],
+    [1, false, "page", "the page did not respond", "https://shop.test/cart"]);
+  sendHost(c, { type: "pageInfo", id: 2 });
+  await advance(t, 100);
+  assert.deepEqual([lastReply(c).id, lastReply(c).ok], [2, true]);
+});
+
+test("F9: a page timeout after stop sends nothing", async (t) => {
+  const c = await started({
+    onPageCall: (cc, inj) => (inj.args[0] === "snapshot" ? new Promise(() => {}) : undefined),
+  });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 1 });
+  await advance(t, 100);
+  c.panel.onMessage.fire({ type: "stop" });
+  await advance(t, 20100);
+  assert.equal(lastReply(c), undefined);
 });
