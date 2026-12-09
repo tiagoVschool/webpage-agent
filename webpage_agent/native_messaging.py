@@ -88,15 +88,18 @@ class Channel:
                 self._dispatch(message)
         except (ValueError, OSError):
             pass  # a broken stream is treated like EOF
-        with self._lock:
-            self._closed = True
-        self._halt()
-        self._unsolicited.put(_EOF)
+        finally:
+            with self._lock:
+                self._closed = True
+            self._halt()
+            self._unsolicited.put(_EOF)
 
     def _dispatch(self, message: dict) -> None:
         is_stop = message.get("type") == "stop"
         with self._lock:
-            target = None if is_stop else self._pending.get(message.get("id"))
+            rid = message.get("id")
+            routable = isinstance(rid, int) and not isinstance(rid, bool)
+            target = None if is_stop or not routable else self._pending.get(rid)
         if target is not None:
             target.put(message)
             return

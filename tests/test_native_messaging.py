@@ -168,3 +168,34 @@ def test_ids_increment(rig):
 def test_send_writes_frame(rig):
     rig.channel.send("log", text="hi")
     assert read_message(rig.ext_in) == {"type": "log", "text": "hi"}
+
+
+def test_unhashable_id_does_not_kill_reader(rig):
+    def extension():
+        msg = read_message(rig.ext_in)
+        write_message(rig.ext_out, {"type": "reply", "id": [1]})
+        write_message(rig.ext_out, {"type": "reply", "id": msg["id"], "ok": True})
+
+    threading.Thread(target=extension, daemon=True).start()
+    assert rig.channel.request("command", timeout=2)["ok"] is True
+    assert rig.channel.next_unsolicited(timeout=2)["id"] == [1]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_reader_crash_wakes_pending_requests(monkeypatch):
+    def boom(self, message):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(Channel, "_dispatch", boom)
+    r = Rig()
+    try:
+        result = {}
+        t = run_request(r.channel, result, timeout=None)
+        read_message(r.ext_in)
+        write_message(r.ext_out, {"type": "reply", "id": 1})
+        t.join(2)
+        assert not t.is_alive()
+        assert isinstance(result["error"], UserAbort)
+        assert r.channel.closed
+    finally:
+        r.close()
