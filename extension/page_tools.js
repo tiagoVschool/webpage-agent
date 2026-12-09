@@ -1,7 +1,8 @@
 // Page reader and actions for the agent. Plain JS, no dependencies, no DOM access at load time.
 // Exposes window.__agent. Shared by the Playwright driver and (later) a Chrome extension.
 (() => {
-  if (window.__agent) return;
+  // Not just `window.__agent`: an element with id="__agent" is reachable under that name too.
+  if (typeof window.__agent?.snapshot === "function") return;
 
   const ATTR = "data-agent-id";
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD", "IFRAME", "SVG", "CANVAS"]);
@@ -120,10 +121,12 @@
 
   // Walk the DOM in order, producing items: {kind: "el"|"heading"|"text", el, text, level}.
   // Anything entirely above the viewport top is dropped, so a snapshot starts at the scroll position;
-  // `above` records whether anything was dropped that way.
+  // `above` records whether anything was dropped that way, `scrolled` whether the window or any box
+  // inside the page is scrolled down (rects are viewport-relative, so inner scrolling counts too).
   function collect() {
     const items = [];
     let above = false;
+    let scrolled = window.scrollY > 0;
     let buf = [];
     let bufBottom = -Infinity;
     const flush = () => {
@@ -171,11 +174,12 @@
         return;
       }
       if (!inline) flush();
+      if (el.scrollTop > 0) scrolled = true;
       for (const child of el.childNodes) walk(child);
       if (!inline) flush();
     };
     if (document.body) walk(document.body);
-    return { items, above };
+    return { items, above, scrolled };
   }
 
   function snapshot(maxChars) {
@@ -184,8 +188,8 @@
     const url = location.href;
     const title = document.title;
     let out = "URL: " + clip(url, 300) + "\nTitle: " + clip(title, 200) + "\n\n";
-    const { items, above } = collect();
-    if (above && window.scrollY > 0) out += MORE_ABOVE + "\n";
+    const { items, above, scrolled } = collect();
+    if (above && scrolled) out += MORE_ABOVE + "\n";
     let n = 0;
     let truncated = false;
     for (const it of items) {
@@ -341,11 +345,45 @@
     return { ok: true };
   }
 
+  // A visible box with its own vertical scrollbar that can still move that way (sign: 1 down, -1 up).
+  function canScroll(el, sign) {
+    if (el.scrollHeight <= el.clientHeight) return false;
+    if (!/^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) return false;
+    if (sign > 0 ? el.scrollTop + el.clientHeight >= el.scrollHeight - 1 : el.scrollTop <= 0) return false;
+    return visible(el);
+  }
+
+  // The box a web app scrolls instead of the window: the largest one under the viewport centre,
+  // else the largest anywhere.
+  function innerScroller(sign) {
+    const cx = window.innerWidth / 2;
+    const cy = window.innerHeight / 2;
+    let centred = null;
+    let any = null;
+    for (const el of document.body ? document.body.querySelectorAll("*") : []) {
+      if (!canScroll(el, sign)) continue;
+      const r = el.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (!any || area > any.area) any = { el, area };
+      const underCentre = r.left <= cx && cx <= r.right && r.top <= cy && cy <= r.bottom;
+      if (underCentre && (!centred || area > centred.area)) centred = { el, area };
+    }
+    return (centred || any || {}).el || null;
+  }
+
   function scroll(direction) {
     if (direction !== "up" && direction !== "down") return { ok: false, error: "direction must be 'up' or 'down'" };
-    const dy = Math.round(window.innerHeight * 0.8) * (direction === "down" ? 1 : -1);
-    window.scrollBy({ top: dy, left: 0, behavior: "instant" });
-    return { ok: true };
+    const sign = direction === "down" ? 1 : -1;
+    const before = window.scrollY;
+    window.scrollBy({ top: Math.round(window.innerHeight * 0.8) * sign, left: 0, behavior: "instant" });
+    if (window.scrollY !== before) return { ok: true };
+    const box = innerScroller(sign);
+    if (box) {
+      const top = box.scrollTop;
+      box.scrollBy({ top: Math.round(box.clientHeight * 0.8) * sign, left: 0, behavior: "instant" });
+      if (box.scrollTop !== top) return { ok: true };
+    }
+    return { ok: false, error: "nothing to scroll" };
   }
 
   function highlight(id, ms) {

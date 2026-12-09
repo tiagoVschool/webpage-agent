@@ -69,6 +69,59 @@ def test_truncation_and_scroll(browser, demo_url):
     assert "more above" not in browser.snapshot(max_chars=2000)
 
 
+def _first_element(snap: str) -> str:
+    return next(line for line in snap.splitlines() if line.startswith("[1] "))
+
+
+def test_scroll_moves_an_inner_scroller_when_the_window_cannot(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    links = "".join(f'<p><a href="#{i}">Item {i}</a></p>' for i in range(200))
+    browser.go_to("data:text/html," + quote(f'<div style="height:300px;overflow-y:auto">{links}</div>'))
+    snap = browser.snapshot()
+    assert _first_element(snap) == '[1] link "Item 0"' and "more above" not in snap
+    browser.scroll("down")
+    snap = browser.snapshot()
+    assert 'link "Item 0"' not in snap
+    assert "… (more above — use scroll up)" in snap
+    browser.scroll("up")
+    assert _first_element(browser.snapshot()) == '[1] link "Item 0"'
+
+
+def test_scroll_prefers_the_scroller_under_the_viewport_centre(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    side = "".join(f'<p><a href="#s{i}">Side {i}</a></p>' for i in range(100))
+    main = "".join(f'<p><a href="#{i}">Item {i}</a></p>' for i in range(200))
+    browser.go_to("data:text/html," + quote(
+        "<style>body{margin:0;overflow:hidden}</style>"
+        # The side list is larger, but the main list is the one under the viewport centre.
+        f'<div style="position:fixed;left:0;top:0;width:45vw;height:100vh;overflow-y:auto">{side}</div>'
+        f'<div style="position:fixed;left:45vw;top:0;width:10vw;height:100vh;overflow-y:auto">{main}</div>'))
+    browser.scroll("down")
+    snap = browser.snapshot()
+    assert 'link "Side 0"' in snap and 'link "Item 0"' not in snap
+
+
+def test_scroll_with_nothing_to_scroll_is_an_action_error(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote("<h1>Short</h1><p>Nothing else here.</p>"))
+    with pytest.raises(BrowserActionError, match="nothing to scroll"):
+        browser.scroll("down")
+    with pytest.raises(BrowserActionError, match="nothing to scroll"):
+        browser.scroll("up")
+
+
+def test_page_tools_loads_despite_an_element_with_id___agent(pw_page):
+    from webpage_agent.config import PAGE_TOOLS_PATH
+    pw_page.set_content('<div id="__agent">decoy</div><button>Go</button>')
+    assert pw_page.evaluate("!!window.__agent")  # the element is reachable as window.__agent
+    pw_page.add_script_tag(path=str(PAGE_TOOLS_PATH))
+    assert pw_page.evaluate("typeof window.__agent.snapshot") == "function"
+    assert 'button "Go"' in pw_page.evaluate("window.__agent.snapshot(1000).text")
+    pw_page.evaluate("window.__first = window.__agent")
+    pw_page.add_script_tag(path=str(PAGE_TOOLS_PATH))  # a second injection keeps the first instance
+    assert pw_page.evaluate("window.__agent === window.__first")
+
+
 def test_highlight_scrolls_element_into_view(browser, demo_url):
     browser.start(f"{demo_url}/index.html")
     links = "".join(f'<p><a href="#{i}">Item {i}</a></p>' for i in range(400))
@@ -227,10 +280,14 @@ def test_describe_reports_raw_href_with_base_tag(browser, demo_url):
     assert info["rawHref"] == "#" and info["href"].startswith("https://example.com/")
 
 
+TALL = "document.body.style.minHeight = '3000px'"  # so a scroll has somewhere to go
+
+
 def test_popup_opened_by_page_outside_an_action_is_ignored(browser, demo_url):
     browser.start(f"{demo_url}/index.html")
     browser._page.evaluate("url => window.open(url)", f"{demo_url}/cart.html")  # e.g. an ad pop-up
     browser._page.wait_for_timeout(500)
+    browser._page.evaluate(TALL)
     browser.scroll("down")
     assert browser.url == f"{demo_url}/index.html"
     assert browser.opened_new_tab is False
@@ -262,5 +319,6 @@ def test_opened_new_tab_flag_set_only_by_that_action(browser, demo_url):
     browser.go_to(_new_tab_page(f"{demo_url}/cart.html"))
     browser.click(find_id(browser.snapshot(), 'link "Open cart in a new tab"'))
     assert browser.opened_new_tab is True
+    browser._page.evaluate(TALL)
     browser.scroll("down")
     assert browser.opened_new_tab is False
