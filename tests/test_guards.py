@@ -176,12 +176,15 @@ def test_user_supplied_strict(text, supplied, expected):
     ({"role": "menuitem", "name": "Remove from this playlist"}, True),
     ({"tag": "button", "name": "Follow"}, True),
     ({"role": "button", "name": "Following"}, True),
-    ({"tag": "a", "role": "link", "name": "Following"}, False),
+    ({"tag": "a", "role": "link", "name": "Following", "href": "/artist/1"}, False),
     ({"role": "button", "name": "Delete"}, True),
-    ({"tag": "a", "role": "link", "name": "Like Water"}, False),
+    ({"tag": "a", "role": "link", "name": "Like Water", "href": "/track/1"}, False),
     ({"role": "row", "name": "Follow Me"}, False),
     ({"role": "button", "name": "Create playlist"}, False),
-    ({"role": "button", "name": "Add to cart"}, False)])
+    ({"role": "button", "name": "Add to cart"}, False),
+    ({"tag": "a", "role": "link", "name": "Unfollow", "href": "#"}, True),
+    ({"tag": "a", "role": "link", "name": "Unfollow", "href": "javascript:void(0)"}, True),
+    ({"tag": "a", "role": "link", "name": "Like Water", "href": "https://open.spotify.com/track/1"}, False)])
 def test_is_account_change_step(el, expected):
     assert is_account_change_step("click", el) is expected
 
@@ -207,6 +210,11 @@ def test_is_forbidden_account_step(el, expected):
     ("https://accounts.spotify.com/", True),
     ("https://open.spotify.com/playlist/abc", False),
     ("http://127.0.0.1:8000/cart.html", False),
-    ("https://example.com/accountants", False)])
+    ("https://example.com/accountants", False),
+    ("https://x.com/%61ccount", True),
+    ("https://x.com/Account/overview", True),
+    ("https://x.com/account;jsessionid=1", True),
+    ("https://x.com/settings.html", True),
+    ("https://x.com/account-settings", True)])
 def test_is_forbidden_url(url, expected):
     assert is_forbidden_url(url) is expected

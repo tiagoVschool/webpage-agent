@@ -2,7 +2,7 @@
 import inspect
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 
@@ -139,7 +139,10 @@ class ToolExecutor:
         return ToolOutcome(_DECLINED)
 
     def _account_guard(self, element: dict, action: str) -> ToolOutcome | None:
-        if guards.is_forbidden_account_step(action, element):
+        href = str(element.get("href") or "")
+        resolved = {**element, "href": urljoin(self.browser.url, href) if href else ""}
+        if (guards.is_forbidden_account_step(action, resolved)
+                or guards.is_forbidden_url(self.browser.url)):
             return ToolOutcome(_BLOCKED_ACCOUNT)
         return None
 

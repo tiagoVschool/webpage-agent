@@ -319,3 +319,21 @@ def test_go_to_forbidden_url_blocked(browser, demo_url):
     ex, _ = make(browser, f"{demo_url}/index.html")
     out = ex.execute("go_to", {"url": f"{demo_url}/account/overview"})
     assert out.content.startswith("Blocked: this would change your account settings")
+
+
+def test_relative_account_href_blocked(browser, demo_url):
+    ex, io = make(browser, f"{demo_url}/index.html")
+    browser._page.set_content('<a href="/account">Profile</a>')
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Profile"')})
+    assert out.content.startswith("Blocked") and io.confirm_messages == []
+
+
+def test_actions_blocked_on_forbidden_current_page(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/settings.html")
+    browser._page.set_content("<button>Save</button><input aria-label='Name'>")
+    snap = browser.snapshot()
+    out = ex.execute("click", {"element_id": find_id(snap, 'button "Save"')})
+    assert out.content.startswith("Blocked")
+    out = ex.execute("type_text", {"element_id": find_id(snap, 'textbox "Name"'), "text": "x", "press_enter": False})
+    assert out.content.startswith("Blocked")
+    assert ex.execute("read_page", {}).content.startswith("<page_snapshot>")

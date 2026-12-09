@@ -1,7 +1,7 @@
 """Code-enforced safety guards: pure functions over element/page dicts."""
 import re
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from webpage_agent.config import DEMO_HOSTS
 
@@ -147,7 +147,7 @@ _FORBIDDEN_RE = re.compile(
     r"|cancel (your )?(subscription|plan|premium)|upgrade|get premium|subscribe)\b",
     re.I,
 )
-_FORBIDDEN_SEGMENTS = {"account", "settings", "preferences"}
+_FORBIDDEN_SEGMENT_RE = re.compile(r"^(account|accounts|settings|preferences)([^a-z].*)?$")
 _LABEL_KEYS = ("name", "text", "label", "title")
 
 
@@ -158,6 +158,13 @@ def _is_control(element: dict) -> bool:
     return tag == "input" and _s(element, "type").lower() in {"button", "submit"}
 
 
+def _is_button_like_link(element: dict) -> bool:
+    if _s(element, "tag").lower() != "a" and _s(element, "role").lower() != "link":
+        return False
+    href = _s(element, "href").strip().lower()
+    return href in ("", "#") or href.startswith("javascript:")
+
+
 def is_forbidden_url(url: str) -> bool:
     try:
         parts = urlsplit(url)
@@ -166,11 +173,15 @@ def is_forbidden_url(url: str) -> bool:
         return False
     if host.startswith("accounts."):
         return True
-    return any(seg.lower() in _FORBIDDEN_SEGMENTS for seg in parts.path.split("/"))
+    for seg in parts.path.split("/"):
+        seg = unquote(seg).lower().split(";", 1)[0]
+        if _FORBIDDEN_SEGMENT_RE.match(seg):
+            return True
+    return False
 
 
 def is_account_change_step(action: str, element: dict) -> bool:
-    return (action == "click" and _is_control(element)
+    return (action == "click" and (_is_control(element) or _is_button_like_link(element))
             and any(_ASK_FIRST_RE.search(_s(element, k)) for k in _LABEL_KEYS))
 
 
