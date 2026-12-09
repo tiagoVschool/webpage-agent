@@ -114,6 +114,15 @@ def test_system_prompt_rules():
     assert "Take one action per turn; element numbers change after every action." in SYSTEM_PROMPT
 
 
+def test_system_prompt_real_site_rules():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert ("If a cookie or consent banner is in the way, choose the option that rejects "
+            "non-essential cookies or closes the banner; never accept tracking on the user's behalf.") in flat
+    assert ("Never sign in, create an account or subscribe to anything; if the site requires it, "
+            "call wait_for_user.") in flat
+    assert "go_to only works on the starting site; to reach other pages, click links." in flat
+
+
 @pytest.mark.parametrize("first", [tool("click", {"element_id": 5}, id="a"),
                                    tool("ask_user", {"question": "Which?", "options": []}, id="a")])
 def test_only_first_action_in_a_turn_runs(tmp_path, first):
