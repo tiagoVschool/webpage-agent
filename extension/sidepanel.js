@@ -2,6 +2,8 @@
 import { startDecision, originOf } from "./lib/run_state.js";
 
 const SOMETHING_ELSE = "Something else";
+const RECONNECTING = "The extension is reconnecting — try Start again in a moment.";
+const STOPPING = "Stopping — finishing the current step…";
 
 // ---- pure helpers (tested in Node) -----------------------------------------
 
@@ -29,28 +31,35 @@ export function startFlow({ chrome, tab, goal, post, say }) {
   const origin = originOf(tab.url);
   return requestOrigin(chrome, origin).then((granted) => {
     if (!granted) { say(deniedMessage(origin)); return false; }
-    post({ type: "start", goal: String(goal).trim(), tabId: tab.id, url: tab.url });
-    return true;
+    return post({ type: "start", goal: String(goal).trim(), tabId: tab.id, url: tab.url }) !== false;
   });
 }
 
 // Guards against double submits: busy is set synchronously, and released only if the start did not happen.
-export function createStarter({ chrome, getTab, getGoal, post, say, onBusy }) {
+// With no connection to the worker nothing starts (checked again after Chrome's permission prompt).
+export function createStarter({ chrome, getTab, getGoal, post, say, onBusy, isConnected = () => true }) {
   let starting = false;
+  const postIfConnected = (m) => {
+    if (!isConnected()) { say(RECONNECTING); return false; }
+    post(m);
+    return true;
+  };
   return function start() {
     if (starting) return Promise.resolve(false);
+    if (!isConnected()) { say(RECONNECTING); return Promise.resolve(false); }
     starting = true;
     onBusy(true);
     const release = () => { starting = false; onBusy(false); };
-    return startFlow({ chrome, tab: getTab(), goal: getGoal(), post, say }).then(
+    return startFlow({ chrome, tab: getTab(), goal: getGoal(), post: postIfConnected, say }).then(
       (ok) => { if (ok) starting = false; else release(); return ok; },
       () => { release(); say("Could not start the agent."); return false; },
     );
   };
 }
 
-export function stopRun({ post, clearPrompt }) {
+export function stopRun({ post, clearPrompt, say }) {
   clearPrompt();
+  say(STOPPING);
   post({ type: "stop" });
 }
 
@@ -96,13 +105,19 @@ function init() {
     log.appendChild(el("li", t));
     log.lastElementChild.scrollIntoView?.({ block: "end" });
   };
-  const clearPrompt = () => promptBox.replaceChildren();
+  let pending = null; // the prompt on show: {origin, controls}; origin only for a permission prompt
+  const clearPrompt = () => {
+    pending?.controls.forEach((c) => { c.disabled = true; });
+    pending = null;
+    promptBox.replaceChildren();
+  };
 
   // Shows one pending block; after any answer its controls are disabled so a double click sends one answer.
-  function showPrompt(text, build) {
+  function showPrompt(text, build, origin) {
     clearPrompt();
     promptBox.appendChild(el("p", text));
     const controls = [];
+    pending = { origin, controls };
     const send = (msg) => { controls.forEach((c) => { c.disabled = true; }); post(msg); };
     build(promptBox, controls, send);
   }
@@ -166,7 +181,7 @@ function init() {
       };
       row.append(button("Allow", controls, () => decide(true)), button("Deny", controls, () => decide(false)));
       box.appendChild(row);
-    });
+    }, m.origin);
   }
 
   function onMessage(m) {
@@ -176,6 +191,9 @@ function init() {
       case "confirm": showConfirm(m); break;
       case "wait_for_user": showWait(m); break;
       case "permission": showPermission(m); break;
+      case "permission_cancel": // the worker stopped waiting: this prompt can no longer be answered
+        if (pending && pending.origin !== undefined && pending.origin === m.origin) clearPrompt();
+        break;
       case "status":
         if (m.limit_usd !== undefined && m.limit_usd !== null) lastLimit = m.limit_usd;
         cost.textContent = formatCost(m.cost_usd, m.total_usd, lastLimit);
@@ -183,6 +201,7 @@ function init() {
       case "error": say(String(m.message)); break;
       case "finished":
         clearPrompt();
+        if (notice.textContent === STOPPING) say("");
         if (m.cost_usd !== undefined && m.total_usd !== undefined) {
           cost.textContent = formatCost(m.cost_usd, m.total_usd, lastLimit);
         }
@@ -211,13 +230,14 @@ function init() {
     chrome, getTab: () => tab, getGoal: () => goal.value, say,
     onBusy: (b) => { startBtn.disabled = b; },
     post: (m) => { log.replaceChildren(); setActive(true); post(m); },
+    isConnected: () => port !== null,
   });
   startBtn.addEventListener("click", () => {
     say(""); summary.textContent = ""; cost.textContent = "";
     // No await before this call: the permission prompt needs the click's user gesture.
     starter();
   });
-  stopBtn.addEventListener("click", () => { stopping = true; setActive(true); stopRun({ post, clearPrompt }); });
+  stopBtn.addEventListener("click", () => { stopping = true; setActive(true); stopRun({ post, clearPrompt, say }); });
 
   chrome.tabs.onActivated.addListener(refreshTab);
   chrome.tabs.onUpdated.addListener((id, info) => { if (!tab || id === tab.id || info.url) refreshTab(); });
