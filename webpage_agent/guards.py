@@ -152,12 +152,14 @@ def user_supplied(text: str, supplied: list[str]) -> bool:
 
 
 _CONTROL_ROLES = {"button", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "switch", "option"}
-# Anchored at the start of the label, so "More options for Like Someone in Love" doesn't ask.
 _ASK_FIRST_RE = re.compile(
-    r"^\s*(remove|delete|unfollow|following|follow|unlike|like|liked|save to your library"
+    r"\b(remove|delete|unfollow|following|follow|unlike|like|liked|save to your library"
     r"|add to liked songs|remove from)\b",
     re.I,
 )
+# Labels that name a song or playlist for a harmless action ("More options for Like Water by X",
+# "Play Follow Me"): the title's words don't make them ask first. Anything else fails closed.
+_TITLE_PREFIX_RE = re.compile(r"^\s*(more options for|options for|play|pause)\b", re.I)
 _FORBIDDEN_RE = re.compile(
     r"\b(log ?out|sign ?out|delete (your )?account|close (your )?account"
     r"|cancel (your )?(subscription|plan|premium)|upgrade|get premium|(explore|try) premium"
@@ -196,9 +198,13 @@ def is_forbidden_url(url: str) -> bool:
     return False
 
 
+def _asks_first(label: str) -> bool:
+    return bool(_ASK_FIRST_RE.search(label)) and not _TITLE_PREFIX_RE.match(label)
+
+
 def is_account_change_step(action: str, element: dict, page_url: str = "") -> bool:
     return (action == "click" and (_is_control(element) or _is_button_like_link(element, page_url))
-            and any(_ASK_FIRST_RE.search(_s(element, k)) for k in _LABEL_KEYS))
+            and any(_asks_first(_s(element, k)) for k in _LABEL_KEYS))
 
 
 def is_forbidden_account_step(action: str, element: dict) -> bool:

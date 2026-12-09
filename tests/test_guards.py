@@ -194,16 +194,21 @@ def test_account_change_only_for_click():
 
 
 @pytest.mark.parametrize("el,expected", [
-    ({"role": "button", "name": "More options for Like Someone in Love by Bill Evans"}, False),
-    ({"role": "button", "name": "Play Follow Me by Someone"}, False),
-    ({"role": "button", "name": "Add Remove Me to playlist"}, False),
+    ({"role": "button", "name": "Yes, remove"}, True),
+    ({"role": "button", "name": "Permanently delete playlist"}, True),
     ({"role": "checkbox", "name": "Liked Songs"}, True),
-    ({"role": "button", "name": "  Unlike"}, True),
-    ({"role": "button", "name": "Like"}, True),
-    ({"role": "button", "name": "Save to Your Library"}, True),
+    ({"role": "button", "name": "Add to Liked Songs"}, True),
+    ({"role": "menuitem", "name": "Remove from Liked Songs"}, True),
+    ({"role": "button", "name": "Following"}, True),
+    ({"role": "button", "name": "OK, unfollow"}, True),
     ({"role": "button", "name": "", "title": "Remove from playlist"}, True),
-    ({"role": "menuitem", "name": "x", "text": "Delete"}, True)])
-def test_ask_first_matches_only_at_the_start_of_the_label(el, expected):
+    ({"role": "button", "name": "More options for Like Someone in Love by Bill Evans"}, False),
+    ({"role": "button", "name": "Play Like Water by Kiyoshi"}, False),
+    ({"role": "button", "name": "Pause Follow Me by X"}, False),
+    ({"role": "button", "name": "Options for Liked Songs"}, False),
+    # A harmless prefix in one field doesn't hide a destructive verb in another.
+    ({"role": "button", "name": "Play Like Water", "title": "Remove from playlist"}, True)])
+def test_ask_first_skips_only_title_carrying_labels(el, expected):
     assert is_account_change_step("click", el) is expected
 
 
