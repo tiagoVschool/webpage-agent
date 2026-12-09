@@ -33,6 +33,7 @@ function makeChrome(opts = {}) {
       onConnect: listeners(),
       connectNative(name) { c.nativeName = name; c.native = mkPort(); return c.native; },
       get lastError() { return c.lastError; },
+      getURL: (p) => "chrome-extension://abc/" + p,
     },
     scripting: {
       async executeScript(inj) {
@@ -41,6 +42,7 @@ function makeChrome(opts = {}) {
         if (inj.files) { c.injected = true; return [{ result: undefined }]; }
         if (inj.args && inj.args[0] === "__check") return [{ result: c.injected }];
         if (inj.args && inj.args[0] === "__canGoBack") return [{ result: opts.canGoBack ?? false }];
+        opts.onPageCall?.(c, inj);
         return [{ result: c.pageResult }];
       },
     },
@@ -66,6 +68,7 @@ async function load(opts) {
   c.mod = await import("../background.js?" + n++);
   c.panel = c.mkPort();
   c.panel.name = "panel";
+  c.panel.sender = { url: "chrome-extension://abc/sidepanel.html" };
   c.chrome.runtime.onConnect.fire(c.panel);
   return c;
 }
@@ -148,10 +151,12 @@ test("account pages are refused without prompting", async () => {
 
 test("a page_tools failure becomes an action error", async () => {
   const c = await started({ pageResult: { ok: false, error: "element 3 is disabled" } });
-  sendHost(c, { type: "click", id: 5, id: 3 });
+  sendHost(c, { type: "click", id: 5, element_id: 3 });
   await flush();
   await new Promise((r) => setTimeout(r, 1200));
   const r = lastReply(c);
+  const click = c.scripts.find((s) => s.args && s.args[0] === "click");
+  assert.deepEqual(click.args, ["click", [3]]);
   assert.equal(r.ok, false);
   assert.equal(r.error_kind, "action");
   assert.equal(r.error, "element 3 is disabled");
@@ -168,11 +173,13 @@ test("an executeScript failure becomes a page error", async () => {
 });
 
 test("a tab opened by the agent tab during an action is adopted", async () => {
-  const c = await started();
+  const c = await started({
+    onPageCall: (cc, inj) => {
+      if (inj.args[0] === "scroll") cc.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 });
+    },
+  });
   c.tabs_[9] = { id: 9, url: "https://shop.test/popup", status: "complete" };
-  const p = c.mod.runCommand({ type: "scroll", id: 8, direction: "down" });
-  c.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 });
-  const r = await p;
+  const r = await c.mod.runCommand({ type: "scroll", id: 8, direction: "down" });
   assert.equal(r.opened_new_tab, true);
   assert.equal(r.url, "https://shop.test/popup");
 });
@@ -194,20 +201,6 @@ test("removing the agent tab makes the next reply tab_gone", async () => {
   const r = lastReply(c);
   assert.equal(r.ok, false);
   assert.equal(r.error_kind, "tab_gone");
-});
-
-test("go_back with no history closes the agent tab and returns to the opener", async () => {
-  const c = await started({ canGoBack: false });
-  c.tabs_[1].openerTabId = 4;
-  c.tabs_[4] = { id: 4, url: "https://shop.test/list", status: "complete" };
-  sendHost(c, { type: "go_back", id: 11 });
-  await flush();
-  await new Promise((r) => setTimeout(r, 500));
-  assert.deepEqual(c.removedTabs, [1]);
-  assert.deepEqual(c.updates.at(-1), [4, { active: true }]);
-  const r = lastReply(c);
-  assert.equal(r.ok, true);
-  assert.equal(r.url, "https://shop.test/list");
 });
 
 test("go_back with history uses chrome.tabs.goBack", async () => {
@@ -275,4 +268,129 @@ test("start on a non-http tab is refused", async () => {
   await flush();
   assert.equal(c.native, null);
   assert.equal(c.panel.sent.at(-1).type, "finished");
+});
+
+test("a tab created during the permission wait is not adopted", async () => {
+  const c = await started({ granted: [] });
+  c.tabs_[9] = { id: 9, url: "https://shop.test/popup", status: "complete" };
+  sendHost(c, { type: "scroll", id: 20, direction: "down" });
+  await flush();
+  c.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 });
+  c.granted.add("https://shop.test");
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await flush();
+  await new Promise((r) => setTimeout(r, 400));
+  const r = lastReply(c);
+  assert.equal(r.opened_new_tab, false);
+  assert.equal(r.url, "https://shop.test/cart");
+});
+
+test("a native disconnect after finished is not reported again", async () => {
+  const c = await started();
+  sendHost(c, { type: "finished", status: "done", summary: "s", cost_usd: 0, total_usd: 0 });
+  c.native.onDisconnect.fire(c.native);
+  assert.equal(c.panel.sent.filter((m) => m.type === "finished").length, 1);
+});
+
+test("an unexpected disconnect without lastError says unknown reason", async () => {
+  const c = await started();
+  c.native.onDisconnect.fire(c.native);
+  assert.equal(c.panel.sent.at(-1).summary, "The agent stopped unexpectedly: unknown reason");
+});
+
+test("stop during a permission wait: no page call, no reply", async () => {
+  const c = await started({ granted: [] });
+  sendHost(c, { type: "snapshot", id: 30, max_chars: 10 });
+  await flush();
+  c.panel.onMessage.fire({ type: "stop" });
+  await flush();
+  assert.equal(lastReply(c), undefined);
+  assert.ok(!c.scripts.some((s) => s.args && s.args[0] === "snapshot"));
+});
+
+test("an overlapping command gets busy", async () => {
+  const c = await started({ granted: [] });
+  sendHost(c, { type: "snapshot", id: 31, max_chars: 10 });
+  await flush();
+  sendHost(c, { type: "pageInfo", id: 32 });
+  await flush();
+  const r = lastReply(c);
+  assert.equal(r.id, 32);
+  assert.equal(r.error_kind, "page");
+  assert.equal(r.error, "busy");
+});
+
+test("the permission wait times out", async () => {
+  const c = await started({ granted: [] });
+  c.mod.settings.permissionTimeoutMs = 50;
+  sendHost(c, { type: "snapshot", id: 33, max_chars: 10 });
+  await new Promise((r) => setTimeout(r, 150));
+  const r = lastReply(c);
+  assert.equal(r.error_kind, "action");
+  assert.equal(r.error, "permission not granted in time for https://shop.test");
+  c.mod.settings.permissionTimeoutMs = 25000;
+});
+
+test("go_back from the start tab never leaves it for a foreign opener", async () => {
+  const c = await started({ canGoBack: false });
+  c.tabs_[1].openerTabId = 4;
+  c.tabs_[4] = { id: 4, url: "https://mail.test/", status: "complete" };
+  sendHost(c, { type: "go_back", id: 40 });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(c.removedTabs, []);
+  assert.deepEqual(c.updates, []);
+  assert.equal(lastReply(c).url, "https://shop.test/cart");
+});
+
+test("a missing window.__agent is a page error, not success", async () => {
+  const c = await started({ pageResult: { __missing: true } });
+  sendHost(c, { type: "scroll", id: 41, direction: "down" });
+  await new Promise((r) => setTimeout(r, 500));
+  const r = lastReply(c);
+  assert.equal(r.ok, false);
+  assert.equal(r.error_kind, "page");
+});
+
+test("a non-object action result is a page error", async () => {
+  const c = await started({ pageResult: "str" });
+  sendHost(c, { type: "scroll", id: 42, direction: "down" });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(lastReply(c).error_kind, "page");
+});
+
+test("only the extension's own side panel page may connect", async () => {
+  const c = await load();
+  for (const sender of [{ url: "https://evil.test/" }, { url: "chrome-extension://abc/sidepanel.html", tab: { id: 2 } }, undefined]) {
+    const p = c.mkPort();
+    p.name = "panel";
+    p.sender = sender;
+    c.chrome.runtime.onConnect.fire(p);
+    assert.equal(p.disconnected, true);
+  }
+});
+
+test("go_to an account page is refused and ensureInjected is skipped for go_to", async () => {
+  const c = await started();
+  sendHost(c, { type: "go_to", id: 43, url: "https://shop.test/account/x" });
+  await flush();
+  assert.equal(lastReply(c).error_kind, "action");
+  sendHost(c, { type: "go_to", id: 44, url: "https://shop.test/ok" });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(!c.scripts.some((s) => s.files));
+});
+
+test("go_back from an adopted tab returns to its opener and closes it", async () => {
+  const c = await started({
+    canGoBack: false,
+    onPageCall: (cc, inj) => {
+      if (inj.args[0] === "scroll") cc.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 });
+    },
+  });
+  c.tabs_[9] = { id: 9, url: "https://shop.test/pop", status: "complete", openerTabId: 1 };
+  await c.mod.runCommand({ type: "scroll", id: 50, direction: "down" });
+  sendHost(c, { type: "go_back", id: 51 });
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(c.removedTabs, [9]);
+  assert.deepEqual(c.updates.at(-1), [1, { active: true }]);
+  assert.equal(lastReply(c).url, "https://shop.test/cart");
 });

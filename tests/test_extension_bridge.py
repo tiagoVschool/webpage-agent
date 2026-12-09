@@ -48,7 +48,7 @@ def test_describe_returns_dict_or_none():
     b, ch = browser(ok({"name": "Buy"}), ok(None))
     assert b.describe(3) == {"name": "Buy"}
     assert b.describe(4) is None
-    assert ch.sent == [("describe", {"id": 3}), ("describe", {"id": 4})]
+    assert ch.sent == [("describe", {"element_id": 3}), ("describe", {"element_id": 4})]
 
 
 def test_page_info():
@@ -67,9 +67,9 @@ def test_actions_send_exact_commands():
     b.go_back()
     b.go_to("https://shop.test/b")
     assert ch.sent == [
-        ("click", {"id": 1}),
-        ("type", {"id": 2, "text": "hi", "press_enter": True}),
-        ("select", {"id": 3, "option": "Red"}),
+        ("click", {"element_id": 1}),
+        ("type", {"element_id": 2, "text": "hi", "press_enter": True}),
+        ("select", {"element_id": 3, "option": "Red"}),
         ("scroll", {"direction": "down"}),
         ("go_back", {}),
         ("go_to", {"url": "https://shop.test/b"}),
@@ -176,3 +176,34 @@ def test_panel_wait_for_enter():
 def test_panel_abort_propagates():
     with pytest.raises(UserAbort):
         PanelIO(FakeChannel([UserAbort()])).confirm("ok?")
+
+
+def test_real_channel_keeps_element_id_apart_from_request_id():
+    import os
+    import threading
+
+    from webpage_agent.native_messaging import Channel, read_message, write_message
+
+    to_ext_r, to_ext_w = os.pipe()
+    from_ext_r, from_ext_w = os.pipe()
+    ext_in, ext_out = os.fdopen(to_ext_r, "rb"), os.fdopen(from_ext_w, "wb")
+    host_out, host_in = os.fdopen(to_ext_w, "wb"), os.fdopen(from_ext_r, "rb")
+    received = []
+
+    def extension():
+        msg = read_message(ext_in)
+        received.append(msg)
+        write_message(ext_out, {"type": "reply", "id": msg["id"], "ok": True, "result": msg})
+
+    t = threading.Thread(target=extension, daemon=True)
+    t.start()
+    ch = Channel(host_in, host_out)
+    ch.start()
+    ch._next_id = 77
+    b = ExtensionBrowser(ch, "https://shop.test/", timeout=5)
+    b.click(3)
+    t.join(5)
+    assert received[0]["element_id"] == 3
+    assert received[0]["id"] == 77
+    for f in (host_out, ext_out, ext_in, host_in):
+        f.close()

@@ -52,20 +52,20 @@ class ExtensionBrowser:
         return text
 
     def describe(self, element_id: int) -> dict | None:
-        result = self._call("describe", id=element_id)
+        result = self._call("describe", element_id=element_id)
         return result if isinstance(result, dict) else None
 
     def page_info(self) -> dict:
         return self._obj("pageInfo")
 
     def click(self, element_id: int) -> None:
-        self._call("click", True, id=element_id)
+        self._call("click", True, element_id=element_id)
 
     def type_text(self, element_id: int, text: str, press_enter: bool) -> None:
-        self._call("type", True, id=element_id, text=text, press_enter=press_enter)
+        self._call("type", True, element_id=element_id, text=text, press_enter=press_enter)
 
     def select_option(self, element_id: int, option: str) -> None:
-        self._call("select", True, id=element_id, option=option)
+        self._call("select", True, element_id=element_id, option=option)
 
     def scroll(self, direction: str) -> None:
         self._call("scroll", True, direction=direction)
