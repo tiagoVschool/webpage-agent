@@ -1,0 +1,16 @@
+body { font: 13px/1.4 system-ui, sans-serif; margin: 0; padding: 10px; color: #222; }
+label { font-weight: 600; display: block; margin-bottom: 4px; }
+textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
+.row { display: flex; gap: 8px; margin: 8px 0; }
+button { font: inherit; padding: 4px 12px; cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.5; }
+#notice { color: #a33; margin: 4px 0; min-height: 1em; }
+#prompt:not(:empty) { border: 1px solid #c90; background: #fff8e5; border-radius: 6px; padding: 8px; margin: 8px 0; }
+#prompt p { margin: 0 0 8px; white-space: pre-wrap; }
+#prompt .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+#prompt input[type=text] { width: 100%; box-sizing: border-box; margin-top: 6px; font: inherit; }
+#log { list-style: none; padding: 0; margin: 8px 0; }
+#log li { padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#log li::before { content: "› "; color: #888; }
+#cost { color: #666; margin: 4px 0; }
+#summary { font-weight: 600; white-space: pre-wrap; }
