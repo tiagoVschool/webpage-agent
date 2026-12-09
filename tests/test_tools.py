@@ -350,3 +350,25 @@ def test_base_tag_hash_link_unfollow_asks_first(browser):
     ex, io = make(browser, "data:text/html," + quote(html), confirms=[False])
     out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Unfollow"')})
     assert "declined" in out.content and "Unfollow" in io.confirm_messages[0]
+
+
+def test_extension_tab_gone_aborts_the_run():
+    from tests.test_extension_bridge import FakeChannel, ok
+    from webpage_agent.extension_bridge import ExtensionBrowser
+    element = {"role": "button", "name": "Next", "tag": "button"}
+    ch = FakeChannel([ok(element), ok({"url": "", "title": "", "heading": "", "paymentFields": False}),
+                      {"ok": False, "error_kind": "tab_gone", "error": "tab closed"}])
+    eb = ExtensionBrowser(ch, "http://127.0.0.1:8000/")
+    ex = ToolExecutor(eb, FakeIO(), "http://127.0.0.1:8000/", "buy milk")
+    with pytest.raises(UserAbort):
+        ex.execute("click", {"element_id": 1})
+    assert not eb.is_open()
+
+
+def test_extension_page_error_is_a_fixed_tool_error():
+    from tests.test_extension_bridge import FakeChannel
+    from webpage_agent.extension_bridge import ExtensionBrowser
+    ch = FakeChannel([TimeoutError("slow")])
+    eb = ExtensionBrowser(ch, "http://127.0.0.1:8000/")
+    out = ToolExecutor(eb, FakeIO(), "http://127.0.0.1:8000/", "buy milk").execute("read_page", {})
+    assert out.is_error and out.content == FIXED_ERROR

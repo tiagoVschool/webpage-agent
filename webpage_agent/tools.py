@@ -7,7 +7,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 
 from webpage_agent import guards
-from webpage_agent.browser import Browser, BrowserActionError
+from webpage_agent.browser import Browser
+from webpage_agent.errors import BrowserActionError, PageError
 from webpage_agent.terminal import UserAbort, UserIO
 
 
@@ -166,7 +167,7 @@ class ToolExecutor:
             return handler(**tool_input)
         except BrowserActionError as e:
             return ToolOutcome(f"Error: {e}. Call read_page to see the current page.", is_error=True)
-        except PlaywrightError as e:
+        except (PlaywrightError, PageError) as e:
             if not self.browser.is_open():  # the user closed the browser window
                 raise UserAbort() from e
             # Fixed text: the Playwright message can carry page-controlled content.

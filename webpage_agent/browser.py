@@ -7,12 +7,9 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
+from webpage_agent.errors import BrowserActionError  # noqa: F401  (re-exported)
 from webpage_agent.config import (HEADED_BROWSER_CHANNELS, HIGHLIGHT_MS, MAX_SNAPSHOT_CHARS,
                                   PAGE_TOOLS_PATH)
-
-
-class BrowserActionError(Exception):
-    """An action on the page failed; the message is the JS error text."""
 
 
 class Browser:
