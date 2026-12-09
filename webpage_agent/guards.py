@@ -1,7 +1,7 @@
 """Code-enforced safety guards: pure functions over element/page dicts."""
 import re
 from typing import Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urldefrag, urlsplit
 
 from webpage_agent.config import DEMO_HOSTS
 
@@ -52,15 +52,22 @@ def matches_purchase_words(element: dict) -> bool:
     return any(_PURCHASE_RE.search(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
 
 
-def _is_button_like(element: dict) -> bool:
+def _is_inert_href(href: str, page_url: str = "") -> bool:
+    """True for an href that goes nowhere: empty, javascript:, or the current page (any fragment)."""
+    href = "".join(href.split()).lower()  # the browser ignores tabs/newlines inside a URL
+    if href in ("", "#") or href.startswith("javascript:"):
+        return True
+    return bool(page_url) and urldefrag(href)[0] == urldefrag("".join(page_url.split()).lower())[0]
+
+
+def _is_button_like(element: dict, page_url: str = "") -> bool:
     role, tag = _s(element, "role").lower(), _s(element, "tag").lower()
     if role == "button":
         return True
     if tag == "input" and _s(element, "type").lower() in {"submit", "image", "button"}:
         return True
     if tag == "a" or role == "link":
-        href = _s(element, "href").strip().lower()
-        return href in ("", "#") or href.startswith("javascript:")
+        return _is_inert_href(_s(element, "href"), page_url)
     return False
 
 
@@ -88,7 +95,7 @@ def is_purchase_step(
     if checkout and not demo:  # real-site checkout: final-step buttons and any option change
         if action == "select":
             return True
-        if action == "click" and _is_button_like(element):
+        if action == "click" and _is_button_like(element, _s(page, "url")):
             return any(_FINAL_BUTTON_RE.search(_s(element, k)) for k in ("name", "text"))
     return False
 
@@ -158,11 +165,10 @@ def _is_control(element: dict) -> bool:
     return tag == "input" and _s(element, "type").lower() in {"button", "submit"}
 
 
-def _is_button_like_link(element: dict) -> bool:
+def _is_button_like_link(element: dict, page_url: str = "") -> bool:
     if _s(element, "tag").lower() != "a" and _s(element, "role").lower() != "link":
         return False
-    href = _s(element, "href").strip().lower()
-    return href in ("", "#") or href.startswith("javascript:")
+    return _is_inert_href(_s(element, "href"), page_url)
 
 
 def is_forbidden_url(url: str) -> bool:
@@ -180,8 +186,8 @@ def is_forbidden_url(url: str) -> bool:
     return False
 
 
-def is_account_change_step(action: str, element: dict) -> bool:
-    return (action == "click" and (_is_control(element) or _is_button_like_link(element))
+def is_account_change_step(action: str, element: dict, page_url: str = "") -> bool:
+    return (action == "click" and (_is_control(element) or _is_button_like_link(element, page_url))
             and any(_ASK_FIRST_RE.search(_s(element, k)) for k in _LABEL_KEYS))
 
 

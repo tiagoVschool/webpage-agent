@@ -218,3 +218,14 @@ def test_is_forbidden_account_step(el, expected):
     ("https://x.com/account-settings", True)])
 def test_is_forbidden_url(url, expected):
     assert is_forbidden_url(url) is expected
+
+
+@pytest.mark.parametrize("href,expected", [
+    ("https://open.spotify.com/artist/1#", True),
+    ("https://open.spotify.com/artist/1#more", True),
+    ("javascript:void(0)", True),
+    ("", True),
+    ("https://open.spotify.com/artist/2", False)])
+def test_button_like_link_resolved_href(href, expected):
+    el = {"tag": "a", "role": "link", "name": "Unfollow", "href": href}
+    assert is_account_change_step("click", el, "https://open.spotify.com/artist/1") is expected

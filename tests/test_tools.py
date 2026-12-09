@@ -337,3 +337,9 @@ def test_actions_blocked_on_forbidden_current_page(browser, demo_url):
     out = ex.execute("type_text", {"element_id": find_id(snap, 'textbox "Name"'), "text": "x", "press_enter": False})
     assert out.content.startswith("Blocked")
     assert ex.execute("read_page", {}).content.startswith("<page_snapshot>")
+
+
+def test_hash_link_unfollow_asks_first(browser):
+    ex, io = make(browser, "data:text/html," + quote('<h1>Artist</h1><a href="#">Unfollow</a>'), confirms=[False])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Unfollow"')})
+    assert "declined" in out.content and "Unfollow" in io.confirm_messages[0]

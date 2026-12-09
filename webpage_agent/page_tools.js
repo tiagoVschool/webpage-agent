@@ -220,6 +220,18 @@
     return clip(norm(el.innerText || ""), 200);
   }
 
+  // The browser-resolved absolute URL of a link ("" when there is no href attribute).
+  function hrefOf(el, tag, role) {
+    if (tag !== "a" && role !== "link") return "";
+    if (!el.hasAttribute("href")) return "";
+    if (tag === "a" && typeof el.href === "string") return el.href;
+    try {
+      return new URL(el.getAttribute("href"), document.baseURI).href;
+    } catch (e) {
+      return "";
+    }
+  }
+
   function describe(id) {
     const el = byId(id);
     if (!el) return null;
@@ -234,7 +246,7 @@
       role,
       name: nameOf(el),
       text: textOf(el),
-      href: tag === "a" || role === "link" ? el.getAttribute("href") || "" : "",
+      href: hrefOf(el, tag, role),
       type,
       value: typeof el.value === "string" ? el.value : "",
       title: el.getAttribute("title") || "",

@@ -96,8 +96,8 @@ def test_describe_reports_visible_text_and_href(browser, demo_url):
     snap = browser.snapshot()
     info = browser.describe(find_id(snap, 'button "Submit"'))
     assert info["name"] == "Submit" and info["text"] == "Place your order" and info["href"] == ""
-    assert browser.describe(find_id(snap, 'link "Complete"'))["href"] == "#"
-    assert browser.describe(find_id(snap, 'link "Orders"'))["href"] == "/orders"
+    assert browser.describe(find_id(snap, 'link "Complete"'))["href"] == browser.url + "#"
+    assert browser.describe(find_id(snap, 'link "Orders"'))["href"] == "/orders"  # a data: base cannot resolve it
     assert browser.describe(find_id(snap, 'link "Buy"'))["href"] == "javascript:void(0)"
     assert browser.describe(find_id(snap, 'combobox "Ship"'))["text"] == "Standard"
     assert len(browser.describe(find_id(snap, 'button "xxx'))["text"]) == 200
@@ -210,3 +210,11 @@ def test_go_back_within_a_tab_still_uses_history(browser, demo_url):
     browser.click(find_id(browser.snapshot(), 'link "Dairy"'))
     browser.go_back()
     assert browser.url == f"{demo_url}/index.html"
+
+
+def test_describe_returns_resolved_href(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser._page.set_content('<a href="#more">X</a><a href="  /cart.html ">Y</a>')
+    snap = browser.snapshot()
+    assert browser.describe(find_id(snap, 'link "X"'))["href"] == f"{demo_url}/index.html#more"
+    assert browser.describe(find_id(snap, 'link "Y"'))["href"] == f"{demo_url}/cart.html"
