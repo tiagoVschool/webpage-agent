@@ -32,6 +32,7 @@ export function routeHostMessage(msg) {
   const type = msg && msg.type;
   if (COMMANDS.has(type)) return "command";
   if (PANEL.has(type)) return "panel";
+  if (type === "error") return "panel";
   if (type === "status") return "status";
   if (type === "finished") return "finished";
   return "unknown";
@@ -40,14 +41,16 @@ export function routeHostMessage(msg) {
 // Mirrors webpage_agent/guards.py is_forbidden_url.
 const FORBIDDEN_SEGMENT = /^(account|accounts|settings|preferences)([^a-z].*)?$/;
 
+// Like Python's unquote: decode each run of valid %XX escapes as UTF-8 (invalid bytes become U+FFFD);
+// anything else, including invalid escapes like %zz, stays literal.
 function decode(seg) {
-  try {
-    return decodeURIComponent(seg);
-  } catch {
-    return seg;
-  }
+  return seg.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    const bytes = Uint8Array.from(run.slice(1).split("%"), (h) => parseInt(h, 16));
+    return new TextDecoder("utf-8").decode(bytes);
+  });
 }
 
+// JS follows the browser's resolved path (".." normalised); Python checks raw segments, so it may over-block, never under-block.
 export function isForbiddenUrl(url) {
   const u = parse(url);
   if (!u) return false;

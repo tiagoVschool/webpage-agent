@@ -35,6 +35,7 @@ test("routeHostMessage", () => {
   for (const t of ["narrate", "ask", "confirm", "wait_for_user"]) {
     assert.equal(routeHostMessage({ type: t }), "panel", t);
   }
+  assert.equal(routeHostMessage({ type: "error", message: "x" }), "panel");
   assert.equal(routeHostMessage({ type: "status" }), "status");
   assert.equal(routeHostMessage({ type: "finished" }), "finished");
   assert.equal(routeHostMessage({ type: "bogus" }), "unknown");
@@ -55,6 +56,11 @@ const FORBIDDEN_CASES = [
   ["https://x.com/settings.html", true],
   ["https://x.com/account-settings", true],
   ["not a url", false],
+  ["https://x.com/%61ccount%zz", true],
+  ["https://x.com/%61ccount%ff", true],
+  ["https://x.com/%zzaccount", false],
+  ["https://x.com/x/../account", true],
+  ["https://x.com/account/../x", false],
 ];
 for (const [url, expected] of FORBIDDEN_CASES) {
   test(`isForbiddenUrl ${url}`, () => assert.equal(isForbiddenUrl(url), expected));
