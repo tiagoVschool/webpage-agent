@@ -350,6 +350,7 @@ function onTabUpdated(tabId) {
   if (tabId === agentTabId) lastTabEvent = Date.now();
 }
 
+chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => {});
 chrome.runtime.onConnect.addListener(onPanelConnect);
 chrome.tabs.onCreated.addListener(onTabCreated);
 chrome.tabs.onRemoved.addListener(onTabRemoved);

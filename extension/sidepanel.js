@@ -7,7 +7,8 @@ const SOMETHING_ELSE = "Something else";
 
 export function formatCost(run, total, limit) {
   const d = (n) => Number(n).toFixed(2);
-  return `$${d(run)} this run · $${d(total)}/$${d(limit)}`;
+  const hasLimit = limit !== undefined && limit !== null && Number.isFinite(Number(limit));
+  return `$${d(run)} this run · $${d(total)}` + (hasLimit ? `/$${d(limit)}` : "");
 }
 
 export function askChoices(options) {
@@ -31,6 +32,26 @@ export function startFlow({ chrome, tab, goal, post, say }) {
     post({ type: "start", goal: String(goal).trim(), tabId: tab.id, url: tab.url });
     return true;
   });
+}
+
+// Guards against double submits: busy is set synchronously, and released only if the start did not happen.
+export function createStarter({ chrome, getTab, getGoal, post, say, onBusy }) {
+  let starting = false;
+  return function start() {
+    if (starting) return Promise.resolve(false);
+    starting = true;
+    onBusy(true);
+    const release = () => { starting = false; onBusy(false); };
+    return startFlow({ chrome, tab: getTab(), goal: getGoal(), post, say }).then(
+      (ok) => { if (ok) starting = false; else release(); return ok; },
+      () => { release(); say("Could not start the agent."); return false; },
+    );
+  };
+}
+
+export function stopRun({ post, clearPrompt }) {
+  clearPrompt();
+  post({ type: "stop" });
 }
 
 export function permissionFlow({ chrome, origin, post }) {
@@ -155,11 +176,14 @@ function init() {
       case "confirm": showConfirm(m); break;
       case "wait_for_user": showWait(m); break;
       case "permission": showPermission(m); break;
-      case "status": lastLimit = m.limit_usd; cost.textContent = formatCost(m.cost_usd, m.total_usd, m.limit_usd); break;
+      case "status":
+        if (m.limit_usd !== undefined && m.limit_usd !== null) lastLimit = m.limit_usd;
+        cost.textContent = formatCost(m.cost_usd, m.total_usd, lastLimit);
+        break;
       case "error": say(String(m.message)); break;
       case "finished":
         clearPrompt();
-        if (m.cost_usd !== undefined && m.total_usd !== undefined && lastLimit !== undefined) {
+        if (m.cost_usd !== undefined && m.total_usd !== undefined) {
           cost.textContent = formatCost(m.cost_usd, m.total_usd, lastLimit);
         }
         summary.textContent = m.summary ? String(m.summary) : "Finished: " + m.status;
@@ -183,15 +207,17 @@ function init() {
     try { [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); } catch { /* keep the old one */ }
   }
 
+  const starter = createStarter({
+    chrome, getTab: () => tab, getGoal: () => goal.value, say,
+    onBusy: (b) => { startBtn.disabled = b; },
+    post: (m) => { log.replaceChildren(); setActive(true); post(m); },
+  });
   startBtn.addEventListener("click", () => {
     say(""); summary.textContent = ""; cost.textContent = "";
     // No await before this call: the permission prompt needs the click's user gesture.
-    startFlow({
-      chrome, tab, goal: goal.value, say,
-      post: (m) => { log.replaceChildren(); setActive(true); post(m); },
-    }).catch(() => say("Could not start the agent."));
+    starter();
   });
-  stopBtn.addEventListener("click", () => { stopping = true; setActive(true); post({ type: "stop" }); });
+  stopBtn.addEventListener("click", () => { stopping = true; setActive(true); stopRun({ post, clearPrompt }); });
 
   chrome.tabs.onActivated.addListener(refreshTab);
   chrome.tabs.onUpdated.addListener((id, info) => { if (!tab || id === tab.id || info.url) refreshTab(); });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatCost, askChoices, startFlow, permissionFlow, deniedMessage } from "../sidepanel.js";
+import { formatCost, askChoices, startFlow, permissionFlow, deniedMessage, createStarter, stopRun } from "../sidepanel.js";
 
 test("formatCost formats numbers and numeric strings", () => {
   assert.equal(formatCost("0.31", 1.27, "20"), "$0.31 this run · $1.27/$20.00");
@@ -85,4 +85,44 @@ test("permission flow reports denied if request throws", async () => {
   e.chrome.permissions.request = async () => { throw new Error("x"); };
   await permissionFlow({ chrome: e.chrome, origin: "https://shop.test", post: e.post });
   assert.deepEqual(e.posted, [{ type: "permission_result", origin: "https://shop.test", granted: false }]);
+});
+
+test("formatCost omits the limit when it is unknown (never NaN)", () => {
+  assert.equal(formatCost(0.31, 1.27, undefined), "$0.31 this run · $1.27");
+  assert.ok(!formatCost(0.31, 1.27, undefined).includes("NaN"));
+});
+
+test("two rapid starts make one permission request and one start", async () => {
+  const e = env();
+  const busy = [];
+  const start = createStarter({ chrome: e.chrome, getTab: () => e.tab, getGoal: () => "g", post: e.post, say: e.say, onBusy: (b) => busy.push(b) });
+  const a = start();
+  const b = start();
+  await Promise.all([a, b]);
+  assert.equal(e.requests.length, 1);
+  assert.equal(e.posted.length, 1);
+});
+
+test("starter is usable again after a denied start", async () => {
+  const e = env({ grant: false });
+  const busy = [];
+  const start = createStarter({ chrome: e.chrome, getTab: () => e.tab, getGoal: () => "g", post: e.post, say: e.say, onBusy: (b) => busy.push(b) });
+  await start();
+  assert.deepEqual(busy, [true, false]);
+  await start();
+  assert.equal(e.requests.length, 2);
+});
+
+test("starter stays busy after a successful start until released", async () => {
+  const e = env();
+  const busy = [];
+  const start = createStarter({ chrome: e.chrome, getTab: () => e.tab, getGoal: () => "g", post: e.post, say: e.say, onBusy: (b) => busy.push(b) });
+  await start();
+  assert.deepEqual(busy, [true]);
+});
+
+test("stop clears the pending prompt and posts stop", () => {
+  const calls = [];
+  stopRun({ post: (m) => calls.push(m), clearPrompt: () => calls.push("clear") });
+  assert.deepEqual(calls, ["clear", { type: "stop" }]);
 });

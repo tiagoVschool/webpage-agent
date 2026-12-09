@@ -57,6 +57,7 @@ function makeChrome(opts = {}) {
       async goBack(id) { c.wentBack = id; },
       async remove(id) { c.removedTabs.push(id); delete c.tabs_[id]; },
     },
+    sidePanel: { setPanelBehavior(o) { c.panelBehavior = o; return Promise.resolve(); } },
     permissions: { async contains(q) { return q.origins.every((o) => c.granted.has(o.replace("/*", ""))); } },
   };
   return c;
@@ -83,6 +84,11 @@ async function started(opts) {
   await flush();
   return c;
 }
+
+test("toolbar click opens the side panel", async () => {
+  const c = await load();
+  assert.deepEqual(c.panelBehavior, { openPanelOnActionClick: true });
+});
 
 test("start connects to the native host and sends start", async () => {
   const c = await started();
