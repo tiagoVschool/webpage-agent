@@ -138,7 +138,7 @@ def user_supplied(text: str, supplied: list[str]) -> bool:
 
 _CONTROL_ROLES = {"button", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "switch", "option"}
 _ASK_FIRST_RE = re.compile(
-    r"\b(remove|delete|unfollow|follow|like|unlike|save to your library|add to liked songs"
+    r"\b(remove|delete|unfollow|follow|following|like|unlike|save to your library|add to liked songs"
     r"|remove from)\b",
     re.I,
 )

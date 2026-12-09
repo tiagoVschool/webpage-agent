@@ -175,6 +175,8 @@ def test_user_supplied_strict(text, supplied, expected):
     ({"role": "button", "name": "Add to Liked Songs"}, True),
     ({"role": "menuitem", "name": "Remove from this playlist"}, True),
     ({"tag": "button", "name": "Follow"}, True),
+    ({"role": "button", "name": "Following"}, True),
+    ({"tag": "a", "role": "link", "name": "Following"}, False),
     ({"role": "button", "name": "Delete"}, True),
     ({"tag": "a", "role": "link", "name": "Like Water"}, False),
     ({"role": "row", "name": "Follow Me"}, False),
