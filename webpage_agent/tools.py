@@ -119,7 +119,11 @@ class ToolExecutor:
         self.user_supplied: list[str] = [goal]
 
     def _snap(self) -> ToolOutcome:
-        return ToolOutcome(wrap_snapshot(self.browser.snapshot()))
+        note = ""
+        if getattr(self.browser, "opened_new_tab", False):
+            self.browser.opened_new_tab = False  # say it once
+            note = "The last action opened a new tab; you are now in it. go_back closes it.\n"
+        return ToolOutcome(note + wrap_snapshot(self.browser.snapshot()))
 
     def _purchase_guard(self, element: dict, press_enter: bool, action: str) -> ToolOutcome | None:
         # The demo-host decision uses Playwright's URL, never the page's own claim.

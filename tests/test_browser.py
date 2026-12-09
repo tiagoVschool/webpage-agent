@@ -210,3 +210,42 @@ def test_go_back_within_a_tab_still_uses_history(browser, demo_url):
     browser.click(find_id(browser.snapshot(), 'link "Dairy"'))
     browser.go_back()
     assert browser.url == f"{demo_url}/index.html"
+
+
+def test_popup_opened_by_page_outside_an_action_is_ignored(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser._page.evaluate("url => window.open(url)", f"{demo_url}/cart.html")  # e.g. an ad pop-up
+    browser._page.wait_for_timeout(500)
+    browser.scroll("down")
+    assert browser.url == f"{demo_url}/index.html"
+    assert browser.opened_new_tab is False
+
+
+def test_tab_opened_by_someone_else_is_ignored(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    other = browser._page.context.new_page()  # e.g. the user opening a tab themselves
+    other.goto(f"{demo_url}/cart.html")
+    browser.click(find_id(browser.snapshot(), 'link "Dairy"'))
+    assert "# Dairy" in browser.snapshot()
+
+
+def test_go_back_never_jumps_to_an_unrelated_tab(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    unrelated = browser._page.context.new_page()  # e.g. a tab the user opened
+    unrelated.goto(f"{demo_url}/checkout.html")
+    browser.go_to(_new_tab_page(f"{demo_url}/cart.html"))
+    opener = browser._page
+    browser.click(find_id(browser.snapshot(), 'link "Open cart in a new tab"'))
+    opener.close()  # the page that opened the agent's tab is gone
+    browser.go_back()
+    assert browser.url == f"{demo_url}/cart.html"  # stays put instead of switching to `unrelated`
+    assert not unrelated.is_closed()
+
+
+def test_opened_new_tab_flag_set_only_by_that_action(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_new_tab_page(f"{demo_url}/cart.html"))
+    browser.click(find_id(browser.snapshot(), 'link "Open cart in a new tab"'))
+    assert browser.opened_new_tab is True
+    browser.scroll("down")
+    assert browser.opened_new_tab is False

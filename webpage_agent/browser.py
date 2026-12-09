@@ -23,6 +23,8 @@ class Browser:
         self._browser = None
         self._page = None
         self._new_page = None
+        self._acting = False
+        self.opened_new_tab = False  # True when the last action moved the agent into a new tab
 
     def start(self, url: str) -> None:
         self._pw = sync_playwright().start()
@@ -74,13 +76,17 @@ class Browser:
             return False
 
     def _on_new_page(self, page) -> None:
-        self._new_page = page
+        # Follow only a tab our own action opened from the page we're on: never an unprompted
+        # pop-up, nor a tab the user opened themselves.
+        if self._acting and page.opener() is self._page:
+            self._new_page = page
 
     def _settle(self) -> None:
         self._page.wait_for_timeout(150)  # let a scheduled click/submit start navigating
         if self._new_page is not None:  # the action opened a new tab: work in it from now on
             self._page, self._new_page = self._new_page, None
             self._page.bring_to_front()
+            self.opened_new_tab = True
         try:
             self._page.wait_for_load_state("load", timeout=10_000)
         except PlaywrightTimeout:
@@ -97,10 +103,16 @@ class Browser:
         return result
 
     def _act(self, method: str, *args) -> None:
-        result = self._obj(method, *args)
-        if not result.get("ok"):
-            raise BrowserActionError(result.get("error", "action failed"))
-        self._settle()
+        self.opened_new_tab = False
+        self._acting = True
+        try:
+            result = self._obj(method, *args)
+            if not result.get("ok"):
+                raise BrowserActionError(result.get("error", "action failed"))
+            self._settle()
+        finally:
+            self._acting = False
+            self._new_page = None
 
     def snapshot(self, max_chars: int = MAX_SNAPSHOT_CHARS) -> str:
         return self._obj("snapshot", max_chars)["text"]
@@ -127,12 +139,11 @@ class Browser:
         self._act("scroll", direction)
 
     def go_back(self) -> None:
-        if self._page.go_back() is None:  # no history: if this tab was opened by an action, close it
-            others = [p for p in self._page.context.pages if p is not self._page and not p.is_closed()]
-            if others:
-                previous = self._page.opener() or others[-1]
+        if self._page.go_back() is None:  # no history: if an action opened this tab, close it
+            opener = self._page.opener()     # and return to the page that opened it (never another)
+            if opener is not None and not opener.is_closed():
                 self._page.close()
-                self._page = previous
+                self._page = opener
                 self._page.bring_to_front()
         self._settle()
 

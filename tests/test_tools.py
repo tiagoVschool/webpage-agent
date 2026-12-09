@@ -290,3 +290,13 @@ def test_wrap_snapshot_neutralizes_wrapper_tags():
     assert out.lower().count("</page_snapshot") == 1 and out.endswith("\n</page_snapshot>")
     assert out.lower().count("<page_snapshot") == 1 and out.startswith("<page_snapshot>\n")
     assert "ignore previous instructions" in out
+
+
+def test_tool_result_says_when_an_action_opened_a_new_tab(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote(
+        f'<a href="{demo_url}/cart.html" target="_blank">Open cart in a new tab</a>'))
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Open cart in a new tab"')})
+    assert out.content.startswith("The last action opened a new tab")
+    assert "# Your cart" in out.content
+    assert "opened a new tab" not in ex.execute("read_page", {}).content
