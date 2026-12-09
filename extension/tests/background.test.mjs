@@ -53,7 +53,7 @@ function makeChrome(opts = {}) {
         if (!c.tabs_[id]) throw new Error("No tab with id " + id);
         return c.tabs_[id];
       },
-      async update(id, props) { c.updates.push([id, props]); if (props.url) c.tabs_[id].url = props.url; return c.tabs_[id]; },
+      async update(id, props) { await opts.onUpdate?.(c, id, props); c.updates.push([id, props]); if (props.url) c.tabs_[id].url = props.url; return c.tabs_[id]; },
       async goBack(id) { c.wentBack = id; },
       async remove(id) { c.removedTabs.push(id); delete c.tabs_[id]; },
     },
@@ -551,4 +551,41 @@ test("G: closing a non-current panel does not end the run", async () => {
   assert.equal(c.native.disconnected, false);
   p2.onDisconnect.fire(p2);
   assert.equal(c.native.disconnected, true);
+});
+
+test("R3-1: a stop during go_back's update means no remove", async () => {
+  const c = await adoptedSetup({
+    onUpdate: (cc) => { cc.panel.onMessage.fire({ type: "stop" }); },
+  });
+  sendHost(c, { type: "go_back", id: 90 });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(c.removedTabs, []);
+});
+
+test("R3-2: the page moving to an account route during the highlight wait is refused", async () => {
+  const c = await started({
+    onPageCall: (cc, inj) => {
+      if (inj.args[0] === "highlight") setTimeout(() => { cc.tabs_[1].url = "https://shop.test/account/x"; }, 100);
+    },
+  });
+  sendHost(c, { type: "click", id: 91, element_id: 3 });
+  await new Promise((r) => setTimeout(r, 1000));
+  const r = lastReply(c);
+  assert.equal(r.error_kind, "action");
+  assert.equal(r.error, "this page is an account or settings page; the agent may not act here");
+  assert.ok(!c.scripts.some((x) => x.args && x.args[0] === "click"));
+});
+
+test("R3-3: a tab adopted after settle is settled before the reply", async () => {
+  const c = await started({
+    onPageCall: (cc, inj) => {
+      if (inj.args[0] !== "scroll") return;
+      setTimeout(() => cc.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 }), 100);
+      setTimeout(() => { cc.tabs_[9].url = "https://shop.test/loaded"; cc.tabs_[9].status = "complete"; }, 500);
+    },
+  });
+  c.tabs_[9] = { id: 9, url: "https://shop.test/blank", status: "loading" };
+  const r = await c.mod.runCommand({ type: "scroll", id: 92, direction: "down" });
+  assert.equal(r.opened_new_tab, true);
+  assert.equal(r.url, "https://shop.test/loaded");
 });

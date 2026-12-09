@@ -208,17 +208,18 @@ async function goBack(tabId, alive) {
     agentTabId = openerTabId; // switch first so the removal is not seen as the agent tab vanishing
     ownedTabs.delete(tabId);
     await chrome.tabs.update(openerTabId, { active: true });
+    if (!alive()) return;
     await chrome.tabs.remove(tabId);
   }
 }
 
 function adoptPending() {
-  if (pendingAdopt !== null) {
-    agentTabId = pendingAdopt;
-    ownedTabs.add(pendingAdopt);
-    adopted = true;
-    pendingAdopt = null;
-  }
+  if (pendingAdopt === null) return false;
+  agentTabId = pendingAdopt;
+  ownedTabs.add(pendingAdopt);
+  adopted = true;
+  pendingAdopt = null;
+  return true;
 }
 
 // msg is the host's flat message: {type: <command>, id, ...fields}. Returns null when the run was superseded.
@@ -230,7 +231,7 @@ export async function runCommand(msg) {
   busy = true;
   const token = runToken;
   const alive = () => token === runToken;
-  const adoptIfAlive = () => { if (alive()) adoptPending(); };
+  const adoptIfAlive = () => (alive() ? adoptPending() : false);
   const withUrl = async (fields) => {
     let url;
     try { url = (await chrome.tabs.get(agentTabId)).url; } catch { /* tab gone */ }
@@ -289,6 +290,11 @@ export async function runCommand(msg) {
         await sleep(HIGHLIGHT_MS);
         if (!alive()) return null;
       }
+      // The page (e.g. a single-page app) may have moved while we waited: check again right before acting.
+      const now = await chrome.tabs.get(tabId);
+      if (!alive()) return null;
+      const bad = refuse(now) || (originOf(now.url) !== origin ? fail("the page changed while waiting for permission") : null);
+      if (bad) return await withUrl(bad);
       acting = true; // stays on through the settle, so a tab opened late is still the action's
       result = await callPage(tabId, name, PAGE_ARGS[name](msg));
       if (!alive()) return null;
@@ -300,7 +306,7 @@ export async function runCommand(msg) {
         const error = typeof result.error === "string" ? result.error : "action failed";
         adoptIfAlive();
         await settle(agentTabId);
-        adoptIfAlive();
+        if (adoptIfAlive()) await settle(agentTabId);
         if (!alive()) return null;
         return await withUrl(fail(error));
       }
@@ -311,7 +317,7 @@ export async function runCommand(msg) {
     if (isAction) {
       adoptIfAlive();
       await settle(agentTabId);
-      adoptIfAlive();
+      if (adoptIfAlive()) await settle(agentTabId); // a tab adopted late has not been waited for yet
       if (!alive()) return null;
       if (PAGE_ARGS[name]) { try { await ensureInjected(agentTabId); } catch { /* next command re-injects */ } }
     }
