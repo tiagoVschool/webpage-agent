@@ -180,3 +180,33 @@ def test_headless_launch_uses_bundled_browser_only():
 def test_launch_raises_last_error_when_nothing_starts():
     with pytest.raises(PlaywrightError, match="no None"):
         _launch_with(set(), headless=False)
+
+
+def _new_tab_page(target_url: str) -> str:
+    return "data:text/html," + quote(
+        f'<h1>Results</h1><p><a href="{target_url}" target="_blank">Open cart in a new tab</a></p>')
+
+
+def test_click_that_opens_new_tab_follows_it(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_new_tab_page(f"{demo_url}/cart.html"))
+    browser.click(find_id(browser.snapshot(), 'link "Open cart in a new tab"'))
+    assert browser.url == f"{demo_url}/cart.html"
+    assert "# Your cart" in browser.snapshot()
+
+
+def test_go_back_from_new_tab_returns_to_opener_and_closes_it(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_new_tab_page(f"{demo_url}/cart.html"))
+    browser.click(find_id(browser.snapshot(), 'link "Open cart in a new tab"'))
+    browser.go_back()
+    assert browser.url.startswith("data:text/html")
+    assert "# Results" in browser.snapshot()
+    assert len(browser._page.context.pages) == 1
+
+
+def test_go_back_within_a_tab_still_uses_history(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.click(find_id(browser.snapshot(), 'link "Dairy"'))
+    browser.go_back()
+    assert browser.url == f"{demo_url}/index.html"

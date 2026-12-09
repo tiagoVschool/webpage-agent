@@ -22,6 +22,7 @@ class Browser:
         self._pw = None
         self._browser = None
         self._page = None
+        self._new_page = None
 
     def start(self, url: str) -> None:
         self._pw = sync_playwright().start()
@@ -29,6 +30,7 @@ class Browser:
         context = self._browser.new_context(no_viewport=not self.headless)
         context.add_init_script(path=str(PAGE_TOOLS_PATH))
         self._page = context.new_page()
+        context.on("page", self._on_new_page)  # later tabs: target="_blank" links, window.open, ...
         self.go_to(url)
 
     def _launch(self):
@@ -71,8 +73,14 @@ class Browser:
         except Exception:
             return False
 
+    def _on_new_page(self, page) -> None:
+        self._new_page = page
+
     def _settle(self) -> None:
         self._page.wait_for_timeout(150)  # let a scheduled click/submit start navigating
+        if self._new_page is not None:  # the action opened a new tab: work in it from now on
+            self._page, self._new_page = self._new_page, None
+            self._page.bring_to_front()
         try:
             self._page.wait_for_load_state("load", timeout=10_000)
         except PlaywrightTimeout:
@@ -119,7 +127,13 @@ class Browser:
         self._act("scroll", direction)
 
     def go_back(self) -> None:
-        self._page.go_back()
+        if self._page.go_back() is None:  # no history: if this tab was opened by an action, close it
+            others = [p for p in self._page.context.pages if p is not self._page and not p.is_closed()]
+            if others:
+                previous = self._page.opener() or others[-1]
+                self._page.close()
+                self._page = previous
+                self._page.bring_to_front()
         self._settle()
 
     def go_to(self, url: str) -> None:
