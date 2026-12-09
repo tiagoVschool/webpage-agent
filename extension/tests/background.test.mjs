@@ -41,8 +41,9 @@ function makeChrome(opts = {}) {
         if (opts.scriptThrows) throw new Error("Frame was removed");
         if (inj.files) { c.injected = true; return [{ result: undefined }]; }
         if (inj.args && inj.args[0] === "__check") return [{ result: c.injected }];
+        if (inj.args && inj.args[0] === "__canGoBack") await opts.onBack?.(c);
         if (inj.args && inj.args[0] === "__canGoBack") return [{ result: opts.canGoBack ?? false }];
-        opts.onPageCall?.(c, inj);
+        await opts.onPageCall?.(c, inj);
         return [{ result: c.pageResult }];
       },
     },
@@ -328,6 +329,7 @@ test("the permission wait times out", async () => {
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
   assert.equal(r.error, "permission not granted in time for https://shop.test");
+  assert.equal(c.mod.settings.permissionTimeoutMs, 50);
   c.mod.settings.permissionTimeoutMs = 25000;
 });
 
@@ -379,6 +381,15 @@ test("go_to an account page is refused and ensureInjected is skipped for go_to",
   assert.ok(!c.scripts.some((s) => s.files));
 });
 
+test("go_to runs no injection or page script at all", async () => {
+  const c = await started();
+  c.injected = false;
+  sendHost(c, { type: "go_to", id: 45, url: "https://shop.test/ok" });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(c.scripts.length, 0);
+  assert.equal(lastReply(c).ok, true);
+});
+
 test("go_back from an adopted tab returns to its opener and closes it", async () => {
   const c = await started({
     canGoBack: false,
@@ -393,4 +404,151 @@ test("go_back from an adopted tab returns to its opener and closes it", async ()
   assert.deepEqual(c.removedTabs, [9]);
   assert.deepEqual(c.updates.at(-1), [1, { active: true }]);
   assert.equal(lastReply(c).url, "https://shop.test/cart");
+});
+
+const gate = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
+async function adoptedSetup(extra = {}) {
+  const c = await started({
+    canGoBack: false,
+    onPageCall: (cc, inj) => {
+      if (inj.args[0] === "scroll") cc.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 });
+    },
+    ...extra,
+  });
+  c.tabs_[9] = { id: 9, url: "https://shop.test/pop", status: "complete", openerTabId: 1 };
+  await c.mod.runCommand({ type: "scroll", id: 50, direction: "down" });
+  return c;
+}
+
+test("A: stop during go_back's wait makes no tab change", async () => {
+  const g = gate();
+  const c = await adoptedSetup({ onBack: () => g.p });
+  sendHost(c, { type: "go_back", id: 60 });
+  await flush();
+  c.panel.onMessage.fire({ type: "stop" });
+  g.release();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(c.removedTabs, []);
+  assert.deepEqual(c.updates, []);
+  assert.equal(c.wentBack, undefined);
+});
+
+test("A: a new start during go_back's wait keeps the new run's tab", async () => {
+  const g = gate();
+  const c = await adoptedSetup({ onBack: () => g.p });
+  sendHost(c, { type: "go_back", id: 61 });
+  await flush();
+  c.tabs_[2] = { id: 2, url: "https://shop.test/two", status: "complete" };
+  c.panel.onMessage.fire({ type: "start", goal: "g", tabId: 2, url: "https://shop.test/two" });
+  g.release();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(c.removedTabs, []);
+  assert.deepEqual(c.updates, []);
+  sendHost(c, { type: "pageInfo", id: 62 });
+  await flush();
+  assert.equal(lastReply(c).url, "https://shop.test/two");
+});
+
+test("A: permission prompt is not posted for a superseded run", async () => {
+  const g = gate();
+  const c = await started({ granted: [] });
+  c.chrome.permissions.contains = async (q) => { await g.p; return false; };
+  sendHost(c, { type: "snapshot", id: 63, max_chars: 1 });
+  await flush();
+  c.panel.onMessage.fire({ type: "stop" });
+  g.release();
+  await flush();
+  assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+});
+
+test("B: a tab opened during settle is adopted", async () => {
+  const c = await started({
+    onPageCall: (cc, inj) => {
+      if (inj.args[0] === "scroll") setTimeout(() => cc.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 }), 100);
+    },
+  });
+  c.tabs_[9] = { id: 9, url: "https://shop.test/late", status: "complete" };
+  const r = await c.mod.runCommand({ type: "scroll", id: 70, direction: "down" });
+  assert.equal(r.opened_new_tab, true);
+  assert.equal(r.url, "https://shop.test/late");
+});
+
+test("C: the page moving to an account page during the permission wait is refused", async () => {
+  const c = await started({ granted: [] });
+  sendHost(c, { type: "snapshot", id: 71, max_chars: 1 });
+  await flush();
+  c.tabs_[1].url = "https://shop.test/account/x";
+  c.granted.add("https://shop.test");
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await flush();
+  const r = lastReply(c);
+  assert.equal(r.error_kind, "action");
+  assert.equal(r.error, "this page is an account or settings page; the agent may not act here");
+  assert.ok(!c.scripts.some((s) => s.args && s.args[0] === "snapshot"));
+});
+
+test("C: an origin change during the permission wait is refused", async () => {
+  const c = await started({ granted: [] });
+  sendHost(c, { type: "snapshot", id: 72, max_chars: 1 });
+  await flush();
+  c.tabs_[1].url = "https://other.test/";
+  c.granted.add("https://shop.test");
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await flush();
+  assert.equal(lastReply(c).error_kind, "action");
+  assert.ok(!c.scripts.some((s) => s.args && s.args[0] === "snapshot"));
+});
+
+test("D: a command after stop is refused without a page call", async () => {
+  const c = await started();
+  c.panel.onMessage.fire({ type: "stop" });
+  sendHost(c, { type: "snapshot", id: 73, max_chars: 1 });
+  await flush();
+  const r = lastReply(c);
+  assert.equal(r.error_kind, "action");
+  assert.equal(r.error, "the run was stopped");
+  assert.equal(c.scripts.length, 0);
+});
+
+test("E: the default permission wait is 15 s", async () => {
+  const c = await load();
+  assert.equal(c.mod.settings.permissionTimeoutMs, 15000);
+});
+
+test("F: a stale command's finally does not clear the new run's acting flag", async () => {
+  const g1 = gate();
+  const g2 = gate();
+  const gates = [g1, g2];
+  let n = 0;
+  const c = await started({
+    onPageCall: (cc, inj) => { if (inj.args[0] === "scroll") return gates[n++].p; },
+  });
+  sendHost(c, { type: "scroll", id: 80, direction: "down" });
+  await flush();
+  c.panel.onMessage.fire({ type: "stop" });
+  c.tabs_[2] = { id: 2, url: "https://shop.test/two", status: "complete" };
+  c.tabs_[9] = { id: 9, url: "https://shop.test/pop", status: "complete" };
+  c.panel.onMessage.fire({ type: "start", goal: "g", tabId: 2, url: "https://shop.test/two" });
+  sendHost(c, { type: "scroll", id: 81, direction: "down" });
+  await flush();
+  g1.release();
+  await flush();
+  c.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 2 });
+  g2.release();
+  await new Promise((r) => setTimeout(r, 500));
+  const r = lastReply(c);
+  assert.equal(r.id, 81);
+  assert.equal(r.opened_new_tab, true);
+});
+
+test("G: closing a non-current panel does not end the run", async () => {
+  const c = await started();
+  const p2 = c.mkPort();
+  p2.name = "panel";
+  p2.sender = { url: "chrome-extension://abc/sidepanel.html" };
+  c.chrome.runtime.onConnect.fire(p2);
+  c.panel.onDisconnect.fire(c.panel);
+  assert.equal(c.native.disconnected, false);
+  p2.onDisconnect.fire(p2);
+  assert.equal(c.native.disconnected, true);
 });
