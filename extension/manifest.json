@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Webpage Agent",
+  "version": "0.1.0",
+  "description": "Lets the Webpage Agent drive the current tab with your approval.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmY69Yv8uajaGVZvXt/HhAPYtMc0dMdbQoLs6f5f4kzdI5r+Lqy400c6occyx3OQKCHJsdga6VEM62I6HXvVAf/fg0HoFCRbzPVELSa30ciLHZk+Q4CX2YMsDPHUc96V/hDSJ4koYCEmekYF42Xj1TCGoHI0be5sxv3kHbs1ZF4+Ooeh7gweRUmEsWaRbRGM8lWHNDm2l99VxKyL0D83RGUbvaHqEKZMJ+OJSYhzMMWC27evSHZJTCRJVGyNMmJ8HD6ce6O3XXCu53vO5Nh13zBp8wP+vv4R8yisnVtLeekyJMPXxahxPL9Zeedv+XGgKEa4v/RfeQuM4ZrRv7T0R3wIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "nativeMessaging",
+    "scripting",
+    "tabs",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Webpage Agent"
+  }
+}
