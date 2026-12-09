@@ -69,7 +69,9 @@ Using it:
 2. Click the Webpage Agent toolbar icon to open the side panel (if you don't see it, pin it from the puzzle-piece menu).
 3. Type a goal and click **Start**, then allow the site in Chrome's prompt.
 
-The agent asks its questions and confirmations in the panel. **Stop** ends the run. A cost line shows this run and the running total. Each new site the agent moves to asks for your permission in the panel, and account/settings pages are refused.
+The agent asks its questions and confirmations in the panel. **Stop** ends the run, and so does closing the panel. A cost line shows this run and the running total. Each site the agent moves to asks in the panel during that run, even a site you allowed in an earlier run (Chrome remembers the site; the agent still asks once per run). Account/settings pages are refused; the agent may only go back or leave them.
+
+Keep the agent's tab visible while it works: Chrome slows down background tabs, and the panel shows a tip if the tab is hidden.
 
 Rules for real accounts:
 
@@ -77,7 +79,8 @@ Rules for real accounts:
 | --- | --- |
 | Without asking | Search, browse, create a new playlist, add or reorder songs in the playlist it made this run |
 | Asks first | Removing or deleting anything; touching playlists you already had; liking or saving songs; following or unfollowing |
-| Never | Account or settings pages; logging out; anything that costs money (upgrades, subscriptions, checkout). On real sites purchases stop for you to finish. |
+| Never (account rule) | Account or settings pages; logging out; upgrades and subscriptions (Get Premium, Explore Premium, Subscribe) |
+| Never (purchase rule) | Completing a purchase: on real sites the agent stops at checkout and payment steps so you can finish them yourself |
 
 Security notes:
 
@@ -106,7 +109,7 @@ What happens then:
 - **Any other site:** the agent never performs a purchase step. It is blocked, the agent summarizes the cart and total, and you finish in the browser.
 - **Sensitive data:** card numbers, passwords and ID numbers are never typed by the agent. It pauses and you type them yourself.
 - **Personal details:** name, address, email and phone are typed only if you gave them during the run (whole-word match).
-- **Account changes (every site):** clicking follow, like, remove or delete controls asks you first; logging out, account/settings/preferences pages, and upgrade or subscribe controls are blocked outright.
+- **Account changes (every site):** clicking a control whose label has follow, unfollow, like, unlike, remove, delete or "save to your library" in it asks you first (labels that only name a song, such as "More options for …" or "Play …", don't); logging out, account/settings/preferences pages, and upgrade, Get/Explore/Try Premium or subscribe controls are blocked outright.
 - **Navigation:** `go_to` stays on the starting site.
 
 ## Limits
