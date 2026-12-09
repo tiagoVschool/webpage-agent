@@ -197,5 +197,7 @@ def test_reader_crash_wakes_pending_requests(monkeypatch):
         assert not t.is_alive()
         assert isinstance(result["error"], UserAbort)
         assert r.channel.closed
+        r.channel._thread.join(2)
+        assert not r.channel._thread.is_alive()
     finally:
         r.close()
