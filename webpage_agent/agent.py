@@ -60,7 +60,8 @@ def call_model_default(params: dict) -> Any:
 def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, ledger: Ledger,
               *, call_model: Callable[[dict], Any] = call_model_default,
               max_steps: int = MAX_STEPS, run_limit: float = RUN_LIMIT_USD,
-              total_limit: float = TOTAL_LIMIT_USD) -> RunResult:
+              total_limit: float = TOTAL_LIMIT_USD,
+              on_cost: Callable[[float, float], None] | None = None) -> RunResult:
     cost = 0.0
     tool_calls = 0
 
@@ -83,6 +84,8 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
             step_cost = estimate_cost(response.usage)
             ledger.add(step_cost)
             cost += step_cost
+            if on_cost:
+                on_cost(cost, ledger.total())
             if response.stop_reason == "refusal":  # its partial content is not narrated
                 return done("refusal", "The model declined to continue this task.")
             for block in response.content:

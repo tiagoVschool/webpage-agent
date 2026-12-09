@@ -123,6 +123,14 @@ class Channel:
         except OSError as e:
             raise UserAbort() from e
 
+    def send_final(self, type: str, **fields) -> None:
+        """Like send, but still delivers after a stop message (the run's last report)."""
+        try:
+            with self._write_lock:
+                write_message(self._out, {"type": type, **fields})
+        except OSError:
+            pass  # the extension is gone; nobody to tell
+
     def request(self, type: str, timeout: float | None = None, **fields) -> dict:
         q: queue.Queue = queue.Queue()
         with self._lock:
