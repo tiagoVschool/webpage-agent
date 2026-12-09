@@ -27,3 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_SITE_DIR = PROJECT_ROOT / "demo_site"
 LEDGER_PATH = PROJECT_ROOT / "usage.json"
 PAGE_TOOLS_PATH = Path(__file__).parent / "page_tools.js"
+
+NATIVE_HOST_NAME = "com.webpage_agent.host"
+# Placeholder (format-valid: 32 letters a-p). Task 6 replaces it with the real extension id.
+EXTENSION_ID = "a" * 32
