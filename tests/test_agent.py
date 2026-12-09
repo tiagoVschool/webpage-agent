@@ -202,6 +202,7 @@ def test_api_error_reports(tmp_path):
         raise anthropic.AnthropicError("Could not resolve authentication method")
     r, _, _, ledger = run(boom, tmp_path)
     assert r.status == "api_error" and "ant auth login" in r.summary
+    assert "python -m webpage_agent.key set" in r.summary
     assert ledger.total() == 0
 
 

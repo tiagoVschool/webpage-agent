@@ -22,7 +22,13 @@ A claude.ai subscription (including a school seat) does not include Claude API a
 2. Buy $10 of prepaid credits and turn **auto-reload off**.
 3. Set a workspace spend limit if the Console offers one.
 4. Never put more than $25 in total.
-5. Sign in with `ant auth login`, or set `ANTHROPIC_API_KEY` as a user environment variable using a key made only for this project. Never put the key in project files.
+5. Create an API key made only for this project and save it once:
+
+   ```
+   .venv\Scripts\python -m webpage_agent.key set
+   ```
+
+   You paste the key at a hidden prompt; it goes into Windows Credential Manager (the operating system's password store), never into project files, and every run uses it automatically. Check it with `... key status` (shows only the last 4 characters) and remove it with `... key delete`. Don't store the key as a user-wide `ANTHROPIC_API_KEY` environment variable: Claude Code reads that variable and would bill its own use to your API credits. An `ANTHROPIC_API_KEY` set in one terminal window still overrides the saved key for that window. Signing in with `ant auth login` (below) also works.
 
 About the `ant` CLI:
 
