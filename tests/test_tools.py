@@ -343,3 +343,10 @@ def test_hash_link_unfollow_asks_first(browser):
     ex, io = make(browser, "data:text/html," + quote('<h1>Artist</h1><a href="#">Unfollow</a>'), confirms=[False])
     out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Unfollow"')})
     assert "declined" in out.content and "Unfollow" in io.confirm_messages[0]
+
+
+def test_base_tag_hash_link_unfollow_asks_first(browser):
+    html = '<base href="https://example.com/"><h1>Artist</h1><a href="#">Unfollow</a>'
+    ex, io = make(browser, "data:text/html," + quote(html), confirms=[False])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Unfollow"')})
+    assert "declined" in out.content and "Unfollow" in io.confirm_messages[0]

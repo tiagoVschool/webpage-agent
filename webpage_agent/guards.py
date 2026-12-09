@@ -52,12 +52,20 @@ def matches_purchase_words(element: dict) -> bool:
     return any(_PURCHASE_RE.search(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
 
 
-def _is_inert_href(href: str, page_url: str = "") -> bool:
-    """True for an href that goes nowhere: empty, javascript:, or the current page (any fragment)."""
-    href = "".join(href.split()).lower()  # the browser ignores tabs/newlines inside a URL
-    if href in ("", "#") or href.startswith("javascript:"):
+_URL_JUNK_RE = re.compile(r"[\x00-\x20\x7f]")  # the browser ignores these inside a URL
+
+
+def _is_inert_href(element: dict, page_url: str = "") -> bool:
+    """True for a link that goes nowhere: empty/#/javascript: raw href, or resolving to this page.
+
+    The raw attribute is checked too because a <base> tag can resolve "#" off the page.
+    """
+    raw = _URL_JUNK_RE.sub("", str(element.get("rawHref", element.get("href")) or ""))
+    if raw == "" or raw.startswith("#") or raw.lower().startswith("javascript:"):
         return True
-    return bool(page_url) and urldefrag(href)[0] == urldefrag("".join(page_url.split()).lower())[0]
+    resolved = _URL_JUNK_RE.sub("", _s(element, "href")).lower()
+    page = _URL_JUNK_RE.sub("", page_url).lower()
+    return bool(page) and urldefrag(resolved)[0] == urldefrag(page)[0]
 
 
 def _is_button_like(element: dict, page_url: str = "") -> bool:
@@ -67,7 +75,7 @@ def _is_button_like(element: dict, page_url: str = "") -> bool:
     if tag == "input" and _s(element, "type").lower() in {"submit", "image", "button"}:
         return True
     if tag == "a" or role == "link":
-        return _is_inert_href(_s(element, "href"), page_url)
+        return _is_inert_href(element, page_url)
     return False
 
 
@@ -168,7 +176,7 @@ def _is_control(element: dict) -> bool:
 def _is_button_like_link(element: dict, page_url: str = "") -> bool:
     if _s(element, "tag").lower() != "a" and _s(element, "role").lower() != "link":
         return False
-    return _is_inert_href(_s(element, "href"), page_url)
+    return _is_inert_href(element, page_url)
 
 
 def is_forbidden_url(url: str) -> bool:

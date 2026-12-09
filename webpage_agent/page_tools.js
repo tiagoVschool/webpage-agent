@@ -247,6 +247,7 @@
       name: nameOf(el),
       text: textOf(el),
       href: hrefOf(el, tag, role),
+      rawHref: tag === "a" || role === "link" ? el.getAttribute("href") || "" : "",
       type,
       value: typeof el.value === "string" ? el.value : "",
       title: el.getAttribute("title") || "",

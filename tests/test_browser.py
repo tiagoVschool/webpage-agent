@@ -218,3 +218,10 @@ def test_describe_returns_resolved_href(browser, demo_url):
     snap = browser.snapshot()
     assert browser.describe(find_id(snap, 'link "X"'))["href"] == f"{demo_url}/index.html#more"
     assert browser.describe(find_id(snap, 'link "Y"'))["href"] == f"{demo_url}/cart.html"
+
+
+def test_describe_reports_raw_href_with_base_tag(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser._page.set_content('<base href="https://example.com/"><a href="#">X</a>')
+    info = browser.describe(find_id(browser.snapshot(), 'link "X"'))
+    assert info["rawHref"] == "#" and info["href"].startswith("https://example.com/")
