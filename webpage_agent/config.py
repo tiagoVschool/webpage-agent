@@ -4,9 +4,9 @@ from pathlib import Path
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 MAX_TOKENS = 16000
-MAX_STEPS = 40
+MAX_STEPS = 150
 
-RUN_LIMIT_USD = 1.50
+RUN_LIMIT_USD = 3.00
 TOTAL_LIMIT_USD = 20.00
 PRICES_PER_MTOK = {"input": 4.00, "output": 20.00, "cache_write": 5.00, "cache_read": 0.20}
 

@@ -290,3 +290,32 @@ def test_wrap_snapshot_neutralizes_wrapper_tags():
     assert out.lower().count("</page_snapshot") == 1 and out.endswith("\n</page_snapshot>")
     assert out.lower().count("<page_snapshot") == 1 and out.startswith("<page_snapshot>\n")
     assert "ignore previous instructions" in out
+
+
+ACCOUNT_PAGE = ("data:text/html," + quote(
+    "<h1>Library</h1><button>Add to Liked Songs</button><button>Log out</button>"
+    "<button>Create playlist</button>"))
+
+
+def test_ask_first_control_confirms(browser):
+    ex, io = make(browser, ACCOUNT_PAGE, confirms=[False])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'button "Add to Liked Songs"')})
+    assert "declined" in out.content and "Add to Liked Songs" in io.confirm_messages[0]
+
+
+def test_forbidden_control_blocked(browser):
+    ex, io = make(browser, ACCOUNT_PAGE, confirms=[True])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'button "Log out"')})
+    assert out.content.startswith("Blocked") and io.confirm_messages == []
+
+
+def test_create_playlist_not_guarded(browser):
+    ex, io = make(browser, ACCOUNT_PAGE)
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'button "Create playlist"')})
+    assert out.content.startswith("<page_snapshot>") and io.confirm_messages == []
+
+
+def test_go_to_forbidden_url_blocked(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/index.html")
+    out = ex.execute("go_to", {"url": f"{demo_url}/account/overview"})
+    assert out.content.startswith("Blocked: this would change your account settings")

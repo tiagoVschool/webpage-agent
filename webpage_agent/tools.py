@@ -87,6 +87,9 @@ _BLOCKED_SENSITIVE = ("Blocked: this field asks for payment details, a password 
                       "Call wait_for_user and ask the user to fill it in themselves.")
 _BLOCKED_PERSONAL = ("Blocked: only type personal details the user gave you in this run. "
                      "Ask the user with ask_user first.")
+_BLOCKED_ACCOUNT = ("Blocked: this would change your account settings, sign you out or cost money. "
+                    "Don't do it; tell the user, then continue with the goal or call finish.")
+_DECLINED_ACCOUNT = ("The user declined. Don't do this; continue with the goal or call finish.")
 _TEXT_INPUT_TYPES = {"", "text", "search", "email", "tel", "url", "password", "number"}
 
 
@@ -135,6 +138,20 @@ class ToolExecutor:
             return None
         return ToolOutcome(_DECLINED)
 
+    def _account_guard(self, element: dict, action: str) -> ToolOutcome | None:
+        if guards.is_forbidden_account_step(action, element):
+            return ToolOutcome(_BLOCKED_ACCOUNT)
+        return None
+
+    def _ask_first_guard(self, element: dict, action: str) -> ToolOutcome | None:
+        if not guards.is_account_change_step(action, element):
+            return None
+        page = self.browser.page_info()
+        label = page.get("heading") or page.get("title")
+        if self.io.confirm(f'About to click "{element.get("name")}" on page "{label}". Allow?'):
+            return None
+        return ToolOutcome(_DECLINED_ACCOUNT)
+
     def execute(self, name: str, tool_input: dict) -> ToolOutcome:
         handler = getattr(self, f"_do_{name}", None) if name in _NAMES else None
         if handler is None:
@@ -162,7 +179,11 @@ class ToolExecutor:
         el = self.browser.describe(element_id)
         if el is None:
             return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if (blocked := self._account_guard(el, "click")) is not None:
+            return blocked
         if (blocked := self._purchase_guard(el, False, "click")) is not None:
+            return blocked
+        if (blocked := self._ask_first_guard(el, "click")) is not None:
             return blocked
         self.browser.click(element_id)
         return self._snap()
@@ -177,6 +198,8 @@ class ToolExecutor:
             return ToolOutcome(_BLOCKED_SENSITIVE)
         if guards.is_personal_field(el) and not guards.user_supplied(text, self.user_supplied):
             return ToolOutcome(_BLOCKED_PERSONAL)
+        if (blocked := self._account_guard(el, "type")) is not None:
+            return blocked
         if (blocked := self._purchase_guard(el, press_enter, "type")) is not None:
             return blocked
         self.browser.type_text(element_id, text, press_enter)
@@ -186,6 +209,8 @@ class ToolExecutor:
         el = self.browser.describe(element_id)
         if el is None:
             return ToolOutcome(_STALE.format(id=element_id), is_error=True)
+        if (blocked := self._account_guard(el, "select")) is not None:
+            return blocked
         if (blocked := self._purchase_guard(el, False, "select")) is not None:
             return blocked
         self.browser.select_option(element_id, option)
@@ -200,6 +225,8 @@ class ToolExecutor:
         return self._snap()
 
     def _do_go_to(self, url: str) -> ToolOutcome:
+        if guards.is_forbidden_url(url):
+            return ToolOutcome(_BLOCKED_ACCOUNT)
         try:
             parts = urlsplit(url)
         except ValueError:

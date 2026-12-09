@@ -123,6 +123,13 @@ def test_system_prompt_real_site_rules():
     assert "go_to only works on the starting site; to reach other pages, click links." in flat
 
 
+def test_system_prompt_account_rules():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert ("Only add to a playlist you created in this run unless the user says otherwise; "
+            "ask before touching anything else in their account.") in flat
+    assert "Don't play songs or videos unless the goal asks you to." in flat
+
+
 @pytest.mark.parametrize("first", [tool("click", {"element_id": 5}, id="a"),
                                    tool("ask_user", {"question": "Which?", "options": []}, id="a")])
 def test_only_first_action_in_a_turn_runs(tmp_path, first):

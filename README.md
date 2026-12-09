@@ -70,14 +70,15 @@ What happens then:
 - **Any other site:** the agent never performs a purchase step. It is blocked, the agent summarizes the cart and total, and you finish in the browser.
 - **Sensitive data:** card numbers, passwords and ID numbers are never typed by the agent. It pauses and you type them yourself.
 - **Personal details:** name, address, email and phone are typed only if you gave them during the run (whole-word match).
+- **Account changes (every site):** clicking follow, like, remove or delete controls asks you first; logging out, account/settings/preferences pages, and upgrade or subscribe controls are blocked outright.
 - **Navigation:** `go_to` stays on the starting site.
 
 ## Limits
 
 Defined in `webpage_agent/config.py`:
 
-- `MAX_STEPS = 40` tool calls per run
-- `RUN_LIMIT_USD = 1.50` per run
+- `MAX_STEPS = 150` tool calls per run
+- `RUN_LIMIT_USD = 3.00` per run
 - `TOTAL_LIMIT_USD = 20.00` across all runs
 
 In live tests on the demo store, a full run (search, the substitution question, checkout) cost about $0.05.

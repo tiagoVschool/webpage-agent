@@ -134,3 +134,47 @@ def user_supplied(text: str, supplied: list[str]) -> bool:
         if any(hay[i:i + n] == needle for i in range(len(hay) - n + 1)):
             return True
     return False
+
+
+_CONTROL_ROLES = {"button", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "switch", "option"}
+_ASK_FIRST_RE = re.compile(
+    r"\b(remove|delete|unfollow|follow|like|unlike|save to your library|add to liked songs"
+    r"|remove from)\b",
+    re.I,
+)
+_FORBIDDEN_RE = re.compile(
+    r"\b(log ?out|sign ?out|delete (your )?account|close (your )?account"
+    r"|cancel (your )?(subscription|plan|premium)|upgrade|get premium|subscribe)\b",
+    re.I,
+)
+_FORBIDDEN_SEGMENTS = {"account", "settings", "preferences"}
+_LABEL_KEYS = ("name", "text", "label", "title")
+
+
+def _is_control(element: dict) -> bool:
+    role, tag = _s(element, "role").lower(), _s(element, "tag").lower()
+    if role in _CONTROL_ROLES or tag == "button":
+        return True
+    return tag == "input" and _s(element, "type").lower() in {"button", "submit"}
+
+
+def is_forbidden_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return False
+    if host.startswith("accounts."):
+        return True
+    return any(seg.lower() in _FORBIDDEN_SEGMENTS for seg in parts.path.split("/"))
+
+
+def is_account_change_step(action: str, element: dict) -> bool:
+    return (action == "click" and _is_control(element)
+            and any(_ASK_FIRST_RE.search(_s(element, k)) for k in _LABEL_KEYS))
+
+
+def is_forbidden_account_step(action: str, element: dict) -> bool:
+    if any(_FORBIDDEN_RE.search(_s(element, k)) for k in _LABEL_KEYS):
+        return True
+    return is_forbidden_url(_s(element, "href"))

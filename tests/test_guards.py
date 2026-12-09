@@ -1,7 +1,10 @@
 import pytest
 
 from webpage_agent.guards import (
+    is_account_change_step,
     is_demo_host,
+    is_forbidden_account_step,
+    is_forbidden_url,
     is_personal_field,
     is_purchase_step,
     is_sensitive_field,
@@ -166,3 +169,42 @@ def test_user_supplied():
     ("12 Main St", ["deliver to 12 main st, boston"], True)])
 def test_user_supplied_strict(text, supplied, expected):
     assert user_supplied(text, supplied) is expected
+
+
+@pytest.mark.parametrize("el,expected", [
+    ({"role": "button", "name": "Add to Liked Songs"}, True),
+    ({"role": "menuitem", "name": "Remove from this playlist"}, True),
+    ({"tag": "button", "name": "Follow"}, True),
+    ({"role": "button", "name": "Delete"}, True),
+    ({"tag": "a", "role": "link", "name": "Like Water"}, False),
+    ({"role": "row", "name": "Follow Me"}, False),
+    ({"role": "button", "name": "Create playlist"}, False),
+    ({"role": "button", "name": "Add to cart"}, False)])
+def test_is_account_change_step(el, expected):
+    assert is_account_change_step("click", el) is expected
+
+
+def test_account_change_only_for_click():
+    assert is_account_change_step("type", {"role": "button", "name": "Follow"}) is False
+
+
+@pytest.mark.parametrize("el,expected", [
+    ({"role": "menuitem", "name": "Log out"}, True),
+    ({"role": "button", "name": "Get Premium"}, True),
+    ({"tag": "a", "name": "Settings", "href": "https://open.spotify.com/preferences"}, True),
+    ({"tag": "a", "name": "Profile", "href": "https://accounts.spotify.com/en/login"}, True),
+    ({"role": "button", "name": "Search"}, False),
+    ({"tag": "a", "name": "Home", "href": "https://open.spotify.com/"}, False)])
+def test_is_forbidden_account_step(el, expected):
+    assert is_forbidden_account_step("click", el) is expected
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://www.spotify.com/us/account/overview/", True),
+    ("https://open.spotify.com/preferences", True),
+    ("https://accounts.spotify.com/", True),
+    ("https://open.spotify.com/playlist/abc", False),
+    ("http://127.0.0.1:8000/cart.html", False),
+    ("https://example.com/accountants", False)])
+def test_is_forbidden_url(url, expected):
+    assert is_forbidden_url(url) is expected
