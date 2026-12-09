@@ -122,9 +122,10 @@ Enforcement:
 
 **2. Native host (Python, `webpage_agent/native_host.py`)**
 - Chrome's native messaging framing: a 4-byte little-endian length, then UTF-8 JSON, both directions. **Nothing else may be written to stdout.** Logs go to stderr or a log file.
-- Message protocol (JSON objects with `type` and, for requests, an `id`):
+- Message protocol: flat JSON objects `{type, id?, ...fields}`. Requests carry an integer `id`; replies echo it. Page commands are sent with the command name as `type`, e.g. `{type:"click", id:7, element_id:3}`; element ids always travel as `element_id`, never `id`. Replies are `{type:"reply", id, ok, result|error, error_kind ("action"|"tab_gone"|"page"), url, opened_new_tab}`.
+  - *Note, 2026-12-09: this supersedes the earlier `command{id,name,args}` wording; the built protocol is the flat form above.*
   - extension → host: `start {goal, start_url}`, `stop`, `reply {id, ok, result|error}`, `answer {id, text}`, `confirm_result {id, allowed}`, `user_done {id}`.
-  - host → extension: `command {id, name, args}` (page commands), `narrate {text}`, `ask {id, question, options}`, `confirm {id, message}`, `wait_for_user {id, instructions}`, `status {cost_usd, total_usd, limit_usd}`, `finished {status, summary, cost_usd, total_usd}`, `error {message}`.
+  - host → extension: page commands (`snapshot`, `describe`, `pageInfo`, `click`, `type`, `select`, `scroll`, `go_back`, `go_to`, `url`, each as `type` with an `id`), `narrate {text}`, `ask {id, question, options}`, `confirm {id, message}`, `wait_for_user {id, instructions}`, `status {cost_usd, total_usd, limit_usd}`, `finished {status, summary, cost_usd, total_usd}`, `error {message}`.
 - A reader thread reads stdin and routes replies to waiting requests by `id`. The agent loop runs in the main thread. `stop` (or stdin closing) makes the next wait raise `UserAbort`.
 - `ExtensionBrowser`: implements the browser interface `tools.py` uses: `snapshot`, `describe`, `page_info`, `click`, `type_text`, `select_option`, `scroll`, `go_back`, `go_to`, `url`, `is_open`, `opened_new_tab`. Each sends a `command` and waits for the `reply`.
   - Every `reply` carries the tab's current URL, taken from `chrome.tabs` (trusted, not page JS), and an `opened_new_tab` flag. `url` returns the latest one; it starts as `start_url`. The purchase and account guards keep using this trusted URL.

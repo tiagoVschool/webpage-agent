@@ -53,6 +53,42 @@ Terminal 2:
 
 The goal is optional; if you leave it out you are asked for it. Add `--headless` to run without a visible window; it also skips the "Press Enter to close the browser" pause at the end. When a run ends you see a summary, its status, the cost of the run, and the running total.
 
+## Chrome extension
+
+The same agent can run in your own Chrome, in a side panel, on the site you already have open (with your sign-ins). The command-line agent above still works as before.
+
+One-time setup:
+
+1. Save the API key (see above): `.venv\Scripts\python -m webpage_agent.key set`
+2. In Chrome open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose the project's `extension` folder. Check that the ID shown is `ocickfoclggkdkcecbclnnnhcmfdcjhf` (it must equal `EXTENSION_ID` in `webpage_agent/config.py`).
+3. Register the native host: `.venv\Scripts\python -m webpage_agent.install_host`
+
+Using it:
+
+1. Open the site in a tab.
+2. Click the Webpage Agent toolbar icon to open the side panel (if you don't see it, pin it from the puzzle-piece menu).
+3. Type a goal and click **Start**, then allow the site in Chrome's prompt.
+
+The agent asks its questions and confirmations in the panel. **Stop** ends the run. A cost line shows this run and the running total. Each new site the agent moves to asks for your permission in the panel, and account/settings pages are refused.
+
+Rules for real accounts:
+
+| Level | What |
+| --- | --- |
+| Without asking | Search, browse, create a new playlist, add or reorder songs in the playlist it made this run |
+| Asks first | Removing or deleting anything; touching playlists you already had; liking or saving songs; following or unfollowing |
+| Never | Account or settings pages; logging out; anything that costs money (upgrades, subscriptions, checkout). On real sites purchases stop for you to finish. |
+
+Security notes:
+
+- No network port is opened. Chrome launches the agent through native messaging, and only this extension ID may connect.
+- The API key stays in Windows Credential Manager and is never given to the extension.
+- The page reader runs in Chrome's isolated world, so page scripts can't tamper with it.
+
+Uninstall: `.venv\Scripts\python -m webpage_agent.install_host --uninstall`, then remove the extension in `chrome://extensions`.
+
+A hands-on test list is in `docs/extension-checklist.md`.
+
 ## What the guards do
 
 A **checkout page** is one whose URL, title or main heading mentions checkout, check-out, payment, review order or place order; or that shows a card field (an autocomplete starting with `cc-`, or a label, name, id or placeholder mentioning card number, credit card, cc-num, expiry, CVV, CVC, CSC or security code); or that shows an iframe whose address or title contains stripe, braintree, adyen, paypal, card or payment.
@@ -88,7 +124,10 @@ Spend is estimated and tracked in `usage.json` at the project root. If the total
 ## Tests
 
 ```
-.venv\Scripts\python -m pytest
+.venv\Scripts\python -m pytest -q
+node --test "extension/tests/*.test.mjs"
 ```
+
+(Use the file glob for the extension tests; the directory form fails on Node 24.)
 
 The tests make no API calls and never touch your real `usage.json`.
