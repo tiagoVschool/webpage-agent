@@ -374,6 +374,31 @@ def test_extension_page_error_is_a_fixed_tool_error():
     assert out.is_error and out.content == FIXED_ERROR
 
 
+FORBIDDEN_PAGE_ERROR = ("This is an account or settings page; the agent may not act here. "
+                        "Use go_back, or wait_for_user if the user needs to do something here.")
+
+
+def _extension_executor(*replies):
+    from tests.test_extension_bridge import FakeChannel
+    from webpage_agent.extension_bridge import ExtensionBrowser
+    eb = ExtensionBrowser(FakeChannel(replies), "https://shop.test/")
+    return ToolExecutor(eb, FakeIO(), "https://shop.test/", "make a playlist")
+
+
+def test_extension_forbidden_page_refusal_is_passed_through_as_is():
+    ex = _extension_executor({"ok": False, "error_kind": "action", "error": FORBIDDEN_PAGE_ERROR,
+                              "url": "https://shop.test/account"})
+    out = ex.execute("read_page", {})
+    assert out.is_error and out.content == "Error: " + FORBIDDEN_PAGE_ERROR
+    assert "read_page" not in out.content
+
+
+def test_other_extension_action_errors_keep_the_read_page_hint():
+    ex = _extension_executor({"ok": False, "error_kind": "action", "error": "nothing to scroll"})
+    out = ex.execute("scroll", {"direction": "down"})
+    assert out.is_error and out.content == "Error: nothing to scroll. Call read_page to see the current page."
+
+
 def test_tool_result_says_when_an_action_opened_a_new_tab(browser, demo_url):
     ex, _ = make(browser, f"{demo_url}/index.html")
     browser.go_to("data:text/html," + quote(

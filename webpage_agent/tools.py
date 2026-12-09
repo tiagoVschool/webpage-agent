@@ -91,6 +91,9 @@ _BLOCKED_PERSONAL = ("Blocked: only type personal details the user gave you in t
 _BLOCKED_ACCOUNT = ("Blocked: this would change your account settings, sign you out or cost money. "
                     "Don't do it; tell the user, then continue with the goal or call finish.")
 _DECLINED_ACCOUNT = ("The user declined. Don't do this; continue with the goal or call finish.")
+# The extension's refusal on an account/settings page ends with its own advice; read_page would be
+# refused there too, so the usual "Call read_page" suffix is not added.
+_EXTENSION_ADVICE = "Use go_back, or wait_for_user if the user needs to do something here."
 _TEXT_INPUT_TYPES = {"", "text", "search", "email", "tel", "url", "password", "number"}
 
 
@@ -170,6 +173,8 @@ class ToolExecutor:
         try:
             return handler(**tool_input)
         except BrowserActionError as e:
+            if str(e).endswith(_EXTENSION_ADVICE):
+                return ToolOutcome(f"Error: {e}", is_error=True)
             return ToolOutcome(f"Error: {e}. Call read_page to see the current page.", is_error=True)
         except (PlaywrightError, PageError) as e:
             if not self.browser.is_open():  # the user closed the browser window

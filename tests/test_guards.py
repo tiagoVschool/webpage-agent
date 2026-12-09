@@ -194,8 +194,24 @@ def test_account_change_only_for_click():
 
 
 @pytest.mark.parametrize("el,expected", [
+    ({"role": "button", "name": "More options for Like Someone in Love by Bill Evans"}, False),
+    ({"role": "button", "name": "Play Follow Me by Someone"}, False),
+    ({"role": "button", "name": "Add Remove Me to playlist"}, False),
+    ({"role": "checkbox", "name": "Liked Songs"}, True),
+    ({"role": "button", "name": "  Unlike"}, True),
+    ({"role": "button", "name": "Like"}, True),
+    ({"role": "button", "name": "Save to Your Library"}, True),
+    ({"role": "button", "name": "", "title": "Remove from playlist"}, True),
+    ({"role": "menuitem", "name": "x", "text": "Delete"}, True)])
+def test_ask_first_matches_only_at_the_start_of_the_label(el, expected):
+    assert is_account_change_step("click", el) is expected
+
+
+@pytest.mark.parametrize("el,expected", [
     ({"role": "menuitem", "name": "Log out"}, True),
     ({"role": "button", "name": "Get Premium"}, True),
+    ({"role": "button", "name": "Explore Premium"}, True),
+    ({"tag": "a", "name": "Try Premium free", "href": "https://www.spotify.com/premium/"}, True),
     ({"tag": "a", "name": "Settings", "href": "https://open.spotify.com/preferences"}, True),
     ({"tag": "a", "name": "Profile", "href": "https://accounts.spotify.com/en/login"}, True),
     ({"role": "button", "name": "Search"}, False),

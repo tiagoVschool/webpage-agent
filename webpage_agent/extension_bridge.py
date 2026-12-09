@@ -87,8 +87,9 @@ class PanelIO:
     info = narrate
 
     def ask(self, question: str, options: list[str]) -> str:
-        return self._channel.request("ask", timeout=None, question=question,
-                                     options=options)["text"]
+        text = self._channel.request("ask", timeout=None, question=question,
+                                     options=options).get("text", "")
+        return "" if text is None else str(text)
 
     def confirm(self, message: str) -> bool:
         return self._channel.request("confirm", timeout=None, message=message).get("allowed") is True

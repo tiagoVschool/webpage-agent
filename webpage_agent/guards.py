@@ -152,14 +152,16 @@ def user_supplied(text: str, supplied: list[str]) -> bool:
 
 
 _CONTROL_ROLES = {"button", "menuitem", "menuitemcheckbox", "menuitemradio", "checkbox", "switch", "option"}
+# Anchored at the start of the label, so "More options for Like Someone in Love" doesn't ask.
 _ASK_FIRST_RE = re.compile(
-    r"\b(remove|delete|unfollow|follow|following|like|unlike|save to your library|add to liked songs"
-    r"|remove from)\b",
+    r"^\s*(remove|delete|unfollow|following|follow|unlike|like|liked|save to your library"
+    r"|add to liked songs|remove from)\b",
     re.I,
 )
 _FORBIDDEN_RE = re.compile(
     r"\b(log ?out|sign ?out|delete (your )?account|close (your )?account"
-    r"|cancel (your )?(subscription|plan|premium)|upgrade|get premium|subscribe)\b",
+    r"|cancel (your )?(subscription|plan|premium)|upgrade|get premium|(explore|try) premium"
+    r"|subscribe)\b",
     re.I,
 )
 _FORBIDDEN_SEGMENT_RE = re.compile(r"^(account|accounts|settings|preferences)([^a-z].*)?$")

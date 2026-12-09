@@ -156,6 +156,12 @@ def test_panel_ask_round_trip_waits_forever():
     assert ch.timeouts == [None]
 
 
+@pytest.mark.parametrize("reply,expected", [({}, ""), ({"text": None}, ""), ({"text": 5}, "5"),
+                                            ({"text": "ok"}, "ok")])
+def test_panel_ask_tolerates_missing_or_odd_text(reply, expected):
+    assert PanelIO(FakeChannel([reply])).ask("q", []) == expected
+
+
 @pytest.mark.parametrize("reply,expected", [({"allowed": True}, True), ({"allowed": False}, False),
                                             ({"allowed": "yes"}, False), ({"allowed": 1}, False),
                                             ({}, False)])
