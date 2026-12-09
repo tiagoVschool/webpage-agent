@@ -29,7 +29,7 @@ test("needsPermission: same origin granted, subdomain is not", () => {
 });
 
 test("routeHostMessage", () => {
-  for (const t of ["snapshot", "describe", "click", "type", "select", "scroll", "go_back", "go_to", "text"]) {
+  for (const t of ["snapshot", "describe", "pageInfo", "click", "type", "select", "scroll", "go_back", "go_to", "text"]) {
     assert.equal(routeHostMessage({ type: t }), "command", t);
   }
   for (const t of ["narrate", "ask", "confirm", "wait_for_user"]) {
