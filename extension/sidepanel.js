@@ -101,8 +101,8 @@ function init() {
     stopBtn.textContent = stopping ? "Stopping…" : "Stop";
   }
 
-  const addLog = (t) => {
-    log.appendChild(el("li", t));
+  const addLog = (t, cls) => {
+    log.appendChild(el("li", t, cls));
     log.lastElementChild.scrollIntoView?.({ block: "end" });
   };
   let pending = null; // the prompt on show: {origin, controls}; origin only for a permission prompt
@@ -113,13 +113,20 @@ function init() {
   };
 
   // Shows one pending block; after any answer its controls are disabled so a double click sends one answer.
+  // The answer is kept in the log, so the run's record shows what the user decided after the prompt is gone.
   function showPrompt(text, build, origin) {
     clearPrompt();
     promptBox.appendChild(el("p", text));
     const controls = [];
     pending = { origin, controls };
-    const send = (msg) => { controls.forEach((c) => { c.disabled = true; }); post(msg); };
-    build(promptBox, controls, send);
+    const answered = (choice) => {
+      if (controls.some((c) => c.disabled)) return false;
+      controls.forEach((c) => { c.disabled = true; });
+      addLog(`${text} ${choice}`, "answer");
+      return true;
+    };
+    const send = (msg, choice) => { if (answered(choice)) post(msg); };
+    build(promptBox, controls, send, answered);
   }
   const button = (label, controls, onClick) => {
     const b = el("button", label);
@@ -141,11 +148,12 @@ function init() {
         if (label === SOMETHING_ELSE) {
           row.appendChild(button(label, controls, () => { text.hidden = false; text.focus(); }));
         } else {
-          row.appendChild(button(label, controls, () => send({ type: "answer", id: m.id, text: label })));
+          row.appendChild(button(label, controls, () => send({ type: "answer", id: m.id, text: label }, `You answered "${label}".`)));
         }
       }
       text.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && text.value.trim()) send({ type: "answer", id: m.id, text: text.value.trim() });
+        const typed = text.value.trim();
+        if (e.key === "Enter" && typed) send({ type: "answer", id: m.id, text: typed }, `You answered "${typed}".`);
       });
       box.append(row, text);
     });
@@ -155,8 +163,8 @@ function init() {
     showPrompt(m.message, (box, controls, send) => {
       const row = el("div", undefined, "buttons");
       row.append(
-        button("Allow", controls, () => send({ type: "confirm_result", id: m.id, allowed: true })),
-        button("Deny", controls, () => send({ type: "confirm_result", id: m.id, allowed: false })),
+        button("Allow", controls, () => send({ type: "confirm_result", id: m.id, allowed: true }, "You chose Allow.")),
+        button("Deny", controls, () => send({ type: "confirm_result", id: m.id, allowed: false }, "You chose Deny.")),
       );
       box.appendChild(row);
     });
@@ -165,16 +173,16 @@ function init() {
   function showWait(m) {
     showPrompt(m.instructions, (box, controls, send) => {
       const row = el("div", undefined, "buttons");
-      row.appendChild(button("I'm done", controls, () => send({ type: "user_done", id: m.id })));
+      row.appendChild(button("I'm done", controls, () => send({ type: "user_done", id: m.id }, 'You clicked "I\'m done".')));
       box.appendChild(row);
     });
   }
 
   function showPermission(m) {
-    showPrompt(`The agent wants to continue on ${m.origin} — Allow?`, (box, controls) => {
+    showPrompt(`The agent wants to continue on ${m.origin} — Allow?`, (box, controls, send, answered) => {
       const row = el("div", undefined, "buttons");
       const decide = (allow) => {
-        controls.forEach((c) => { c.disabled = true; });
+        if (!answered(allow ? "You chose Allow." : "You chose Deny.")) return;
         // permissions.request runs inside this click handler, so the user gesture is intact.
         if (allow) permissionFlow({ chrome, origin: m.origin, post });
         else post({ type: "permission_result", origin: m.origin, granted: false });

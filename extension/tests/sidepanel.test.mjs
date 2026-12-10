@@ -264,6 +264,34 @@ test("F5: permission_cancel withdraws that origin's prompt", async () => {
   assert.ok(!p.port().sent.some((m) => m.type === "permission_result"));
 });
 
+test("answered prompts stay in the log, once each, after the run ends", async () => {
+  const p = await openPanel();
+  await startRunIn(p);
+  const fire = (m) => p.port().onMessage.fire(m);
+  fire({ type: "confirm", id: 4, message: 'About to click "Remove" on page "Test". Allow?' });
+  const allow = buttonIn(p.ids.prompt, "Allow");
+  allow.click();
+  allow.click(); // a double click records once
+  fire({ type: "ask", id: 5, question: "Which size?", options: ["Quart"] });
+  buttonIn(p.ids.prompt, "Quart").click();
+  fire({ type: "ask", id: 6, question: "Which milk?", options: [] });
+  const text = descendants(p.ids.prompt).find((e) => e.tagName === "INPUT");
+  text.value = "  oat  ";
+  text.handlers.keydown.forEach((f) => f({ key: "Enter" }));
+  fire({ type: "wait_for_user", id: 7, instructions: "Sign in, then continue." });
+  buttonIn(p.ids.prompt, "I'm done").click();
+  fire({ type: "permission", origin: "https://a.test" });
+  buttonIn(p.ids.prompt, "Deny").click();
+  fire({ type: "finished", status: "done", summary: "Done." });
+  assert.deepEqual(p.ids.log.children.map((li) => li.textContent), [
+    'About to click "Remove" on page "Test". Allow? You chose Allow.',
+    'Which size? You answered "Quart".',
+    'Which milk? You answered "oat".',
+    'Sign in, then continue. You clicked "I\'m done".',
+    "The agent wants to continue on https://a.test — Allow? You chose Deny.",
+  ]);
+});
+
 test("F5: permission_cancel leaves another kind of prompt alone", async () => {
   const p = await openPanel();
   await startRunIn(p);
