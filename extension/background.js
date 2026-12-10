@@ -17,6 +17,8 @@ const FORBIDDEN_MSG = "This is an account or settings page; the agent may not ac
 const FORBIDDEN_TARGET_MSG = "that address is an account or settings page; the agent may not open it";
 const NO_ANSWER_MSG = "the page did not respond";
 const LATE_ACTION_MSG = "the page did not respond; the action may still have happened";
+const STAYED_MSG = "going back didn't leave this page; it may be the first page in this tab. "
+  + "go_to can open a page on the starting site";
 // Says where the tab is: after a click took it to a new site, the agent may think the click was blocked.
 const deniedMessage = (origin) => `the tab is on ${origin}, which the user didn't allow in this run, `
   + `so the agent can't read or act there. ${LEAVE_ADVICE}`;
@@ -123,7 +125,7 @@ function startRun({ goal, tabId, url }, port) {
   ownedTabs = new Set([tabId]);
   runApprovedOrigins = new Set([originOf(url)]);
   runDeniedOrigins = new Set();
-  lastUsedUrl = new Map([[tabId, url]]);
+  lastUsedUrl = new Map(isForbiddenUrl(url) ? [] : [[tabId, url]]); // never an account page to return to
   hiddenTipSent = false;
   tabGone = false;
   acting = false;
@@ -292,7 +294,9 @@ async function navigationStarted(tabId, before, ms) {
 // - On a page it may not touch (a site not allowed in this run, an account page): the last page the agent
 //   used in this tab, by address. Only with none recorded does Chrome decide, e.g. an adopted tab with no
 //   history goes back to its opener.
-async function goBack(tabId, alive, touchPage, left) {
+// sent() is called just before the page-side back is sent; returns {from} when the page itself went back,
+// so the caller can tell whether it left (history.back() quietly does nothing with only forward history).
+async function goBack(tabId, alive, touchPage, left, sent) {
   const tab = await chrome.tabs.get(tabId);
   const before = tabState(tab); // read now: the navigation below changes it
   if (!alive()) return;
@@ -323,11 +327,21 @@ async function goBack(tabId, alive, touchPage, left) {
   }
   const target = goBackTarget({ canGoBack, openerTabId, openerExists });
   if (target === "history") {
+    if (left() < MIN_ACTION_MS) throw new PageTimeout(); // nearly out of time: don't start the back
+    // Runs in the page, so a busy page may only get to it late: past `until` (when this worker stops
+    // waiting) it does nothing, or the agent would go back twice once it tries again.
+    const until = Date.now() + scriptLimit(left());
+    sent();
     await runScript({
-      target: { tabId }, world: "ISOLATED", args: ["__historyBack"],
-      func: () => { history.back(); },
+      target: { tabId }, world: "ISOLATED", args: ["__historyBack", until],
+      func: (_, u) => {
+        if (Date.now() > u) return { __late: true };
+        history.back();
+        return { ok: true };
+      },
     }, left());
     await navigationStarted(tabId, before, left());
+    return { from: before.url };
   } else if (target === "opener") {
     agentTabId = openerTabId; // switch first so the removal is not seen as the agent tab vanishing
     ownedTabs.delete(tabId);
@@ -363,7 +377,7 @@ export async function runCommand(msg) {
     let url;
     try { url = (await chrome.tabs.get(agentTabId)).url; } catch { /* tab gone */ }
     // A page the agent just used successfully is where go_back returns from a page it may not touch.
-    if (fields.ok === true && url && runApprovedOrigins.has(originOf(url)) && !isForbiddenUrl(url)) {
+    if (alive() && fields.ok === true && url && runApprovedOrigins.has(originOf(url)) && !isForbiddenUrl(url)) {
       lastUsedUrl.set(agentTabId, url);
     }
     return reply({ ...fields, ...(url === undefined ? {} : { url }) });
@@ -433,9 +447,10 @@ export async function runCommand(msg) {
     };
 
     let result;
+    let back; // {from} when the page itself went back
     if (name === "go_back") {
       acting = true;
-      await goBack(tabId, alive, !untouched, left);
+      back = await goBack(tabId, alive, !untouched, left, () => { actionSent = true; });
     } else if (name === "go_to") {
       if (!startDecision(msg.url).ok) return await withUrl(fail("that address can't be opened"));
       if (isForbiddenUrl(msg.url)) return await withUrl(fail(FORBIDDEN_TARGET_MSG));
@@ -492,6 +507,12 @@ export async function runCommand(msg) {
     }
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
+    if (back) {
+      let now;
+      try { now = await chrome.tabs.get(agentTabId); } catch { /* gone: the next command says so */ }
+      if (!alive()) return null;
+      if (now && now.url === back.from && !now.pendingUrl) return await withUrl(fail(STAYED_MSG));
+    }
     return await withUrl(isAction && result === undefined ? { ok: true } : { ok: true, result });
   } catch (e) {
     if (!alive()) return null;

@@ -465,6 +465,61 @@ test("removing the agent tab makes the next reply tab_gone", async () => {
   assert.equal(r.error_kind, "tab_gone");
 });
 
+test("a page-side back that only gets to run late does nothing", async () => {
+  const c = await started({ canGoBack: true, onHistoryBack: (cc, id) => slowToLeave(cc, "https://shop.test/a", 0)(id) });
+  const t0 = Date.now();
+  await c.mod.runCommand({ type: "go_back", id: 1 });
+  const inj = c.scripts.find((s) => s.args && s.args[0] === "__historyBack");
+  const until = inj.args[1];
+  assert.ok(until > t0 && until <= Date.now() + c.mod.settings.pageTimeoutMs);
+  let backs = 0;
+  globalThis.history = { back: () => { backs++; } };
+  const realNow = Date.now;
+  try {
+    Date.now = () => until; // on time: goes back
+    assert.deepEqual(inj.func(...inj.args), { ok: true });
+    Date.now = () => until + 1; // late (the worker already gave up on it): does nothing
+    assert.deepEqual(inj.func(...inj.args), { __late: true });
+    assert.equal(backs, 1);
+  } finally {
+    Date.now = realNow;
+    delete globalThis.history;
+  }
+});
+
+test("a page-side back the page never answers says it may still have happened", async (t) => {
+  const c = await started({ canGoBack: true, onHistoryBack: () => new Promise(() => {}) });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "go_back", id: 2 });
+  await advance(t, 20500);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.error],
+    [2, false, "action", "the page did not respond; the action may still have happened"]);
+});
+
+test("a back that doesn't leave the page (only forward history, or just an ad frame) says so", async (t) => {
+  const c = await started({ canGoBack: true }); // history.back() changes nothing here
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  c.tabs_[1].url = "https://shop.test/item";
+  sendHost(c, { type: "go_back", id: 3 });
+  await advance(t, 4500);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.url], [3, false, "action", "https://shop.test/item"]);
+  assert.equal(r.error, "going back didn't leave this page; it may be the first page in this tab. "
+    + "go_to can open a page on the starting site");
+});
+
+test("a run started on an account page doesn't make it a page to go back to", async () => {
+  const c = await load({ goBackThrows: false });
+  c.tabs_[1].url = "https://shop.test/settings";
+  c.panel.onMessage.fire({ type: "start", goal: "x", tabId: 1, url: "https://shop.test/settings" });
+  await flush();
+  c.tabs_[1].url = "https://accounts.shop.test/login";
+  await c.mod.runCommand({ type: "go_back", id: 1 });
+  assert.ok(!c.updates.some(([, props]) => props.url));
+  assert.equal(c.chromeBack, 1);
+});
+
 test("go_back with history uses the page's own history.back(), never chrome.tabs.goBack", async () => {
   const c = await started({ canGoBack: true });
   sendHost(c, { type: "go_back", id: 12 });
