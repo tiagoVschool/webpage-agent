@@ -1,6 +1,37 @@
 # Webpage Agent
 
-A command-line agent that drives a visible Chromium window toward a goal you write in plain English. It uses Claude Opus 5.5 through the Claude API. Safety guards are enforced in code (not just in the prompt): purchase and sensitive-data guards, plus step and spend limits.
+An AI agent that works through a website toward a goal you type in plain English, such as "make a Spotify playlist of 10 lo-fi hip hop songs". It reads the page, clicks, types and asks you questions along the way. It runs in a side panel in your own signed-in Chrome, or as a command-line tool against a local demo store. It uses Claude Opus 5.5 through the Claude API.
+
+The hard part isn't the clicking. It's letting a model act on your real accounts without it doing something you didn't want, so the safety rules are enforced in code, not only asked for in the prompt.
+
+## Safety, enforced in code
+
+- **Asks before each new site.** The extension can read or act only on sites you allow during the run. A site you deny stays off-limits until the run ends.
+- **Never completes a purchase on a real site.** Checkout and payment steps are detected and blocked; the agent sums up the cart and you finish it yourself.
+- **Asks before changing your account.** Removing, deleting, liking, saving or following anything needs your OK. Account and settings pages, logging out and upgrades are blocked outright.
+- **Never types card numbers, passwords or ID numbers.** Your name, address, email or phone are typed only if you gave them during the run.
+- **Spending limits.** A run stops at $3 and the app stops at $20 in total. A run on the demo store costs about $0.05.
+- **Nobody else can drive it.** No network port is opened: Chrome launches the agent through native messaging, and only this extension can connect. The API key stays in Windows Credential Manager and never reaches the extension.
+
+Page text is treated as information: the prompt tells the model to ignore instructions it finds on pages, and the rules above hold even if it doesn't.
+
+## How it works
+
+```mermaid
+flowchart LR
+    P["Side panel<br/>goal, questions, Stop"] <--> W["Extension service worker<br/>site permissions, blocked pages"]
+    W <-->|native messaging| H["Python host<br/>agent loop, safety guards,<br/>spending limits, API key"]
+    H <-->|HTTPS| C["Claude API"]
+    W -->|runs the page reader| T["The web page"]
+```
+
+1. The page reader turns the current page into a numbered list of its buttons, links, fields and text (no screenshots), with any open menu or dialog listed first.
+2. Claude picks one of 10 tools: read the page, click, type, choose an option, scroll, go back, open a page on the same site, ask you something, wait for you, or finish.
+3. The Python host checks the step against the safety guards, the extension carries it out in the tab, and the new page goes back to Claude.
+
+Every step is written to a local log (tool, element, result, site), without page text or anything you type.
+
+498 automated tests (361 in Python, 137 for the extension) cover the safety guards, the page reader on test pages in headless Chromium, the extension's handling of tabs and page commands, and the side panel. None of them call the API.
 
 ## Setup (Windows)
 
