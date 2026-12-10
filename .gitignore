@@ -4,3 +4,4 @@ __pycache__/
 .env
 usage.json
 *.egg-info/
+native_host/

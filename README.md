@@ -53,13 +53,52 @@ Terminal 2:
 
 The goal is optional; if you leave it out you are asked for it. Add `--headless` to run without a visible window; it also skips the "Press Enter to close the browser" pause at the end. When a run ends you see a summary, its status, the cost of the run, and the running total.
 
+## Chrome extension
+
+The same agent can run in your own Chrome, in a side panel, on the site you already have open (with your sign-ins). The command-line agent above still works as before.
+
+One-time setup:
+
+1. Save the API key (see above): `.venv\Scripts\python -m webpage_agent.key set`
+2. In Chrome open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and choose the project's `extension` folder. Check that the ID shown is `ocickfoclggkdkcecbclnnnhcmfdcjhf` (it must equal `EXTENSION_ID` in `webpage_agent/config.py`).
+3. Register the native host: `.venv\Scripts\python -m webpage_agent.install_host`
+
+Using it:
+
+1. Open the site in a tab.
+2. Click the Webpage Agent toolbar icon to open the side panel (if you don't see it, pin it from the puzzle-piece menu).
+3. Type a goal and click **Start**, then allow the site in Chrome's prompt.
+
+The agent asks its questions and confirmations in the panel. **Stop** ends the run, and so does closing the panel. A cost line shows this run and the running total. Each site the agent moves to asks in the panel during that run, even a site you allowed in an earlier run (Chrome remembers the site; the agent still asks once per run). Account/settings pages are refused; the agent may only go back or leave them.
+
+Keep the agent's tab visible while it works: Chrome slows down background tabs, and the panel shows a tip if the tab is hidden.
+
+Rules for real accounts:
+
+| Level | What |
+| --- | --- |
+| Without asking | Search, browse, create a new playlist, add or reorder songs in the playlist it made this run |
+| Asks first | Removing or deleting anything; touching playlists you already had; liking or saving songs; following or unfollowing |
+| Never (account rule) | Account or settings pages; logging out; upgrades and subscriptions (Get Premium, Explore Premium, Subscribe) |
+| Never (purchase rule) | Completing a purchase: on real sites the agent stops at checkout and payment steps so you can finish them yourself |
+
+Security notes:
+
+- No network port is opened. Chrome launches the agent through native messaging, and only this extension ID may connect.
+- The API key stays in Windows Credential Manager and is never given to the extension.
+- The page reader runs in Chrome's isolated world, so page scripts can't tamper with it.
+
+Uninstall: `.venv\Scripts\python -m webpage_agent.install_host --uninstall`, then remove the extension in `chrome://extensions`.
+
+A hands-on test list is in `docs/extension-checklist.md`.
+
 ## What the guards do
 
 A **checkout page** is one whose URL, title or main heading mentions checkout, check-out, payment, review order or place order; or that shows a card field (an autocomplete starting with `cc-`, or a label, name, id or placeholder mentioning card number, credit card, cc-num, expiry, CVV, CVC, CSC or security code); or that shows an iframe whose address or title contains stripe, braintree, adyen, paypal, card or payment.
 
 A **purchase step** is any of:
 
-1. clicking, typing into or choosing from an element whose name, visible text, label, value or title has purchase words: place (your) order, order now, pay (now), buy now, purchase now, submit / confirm / complete / finish (your) order / purchase / payment / checkout, confirm and pay, checkout and pay, make (a) payment;
+1. clicking, typing into or choosing from an element whose name, visible text, label, value or title has purchase words: place (your) order, order now, pay now, buy now, purchase now, submit / confirm / complete / finish (your) order / purchase / payment / checkout, confirm and pay, checkout and pay, make (a) payment; or "pay" anywhere, except in a label of more than five words on a link to another page (so a headline like "friends to pay tribute" doesn't count, but a button always does);
 2. submitting a form on a checkout page: clicking a submit button, or typing with Enter (search boxes and search buttons on localhost / 127.0.0.1 are exempt);
 3. clicking an element with no readable name on a checkout page;
 4. on sites other than localhost / 127.0.0.1, on a checkout page: clicking a button, or a link that goes nowhere (`#`, empty or `javascript:`), whose name or text has buy, purchase, order, submit, confirm, complete, finish or pay; or choosing any dropdown option.
@@ -70,14 +109,15 @@ What happens then:
 - **Any other site:** the agent never performs a purchase step. It is blocked, the agent summarizes the cart and total, and you finish in the browser.
 - **Sensitive data:** card numbers, passwords and ID numbers are never typed by the agent. It pauses and you type them yourself.
 - **Personal details:** name, address, email and phone are typed only if you gave them during the run (whole-word match).
+- **Account changes (every site):** clicking a control whose label has follow, unfollow, like, unlike, remove, delete or "save to your library" in it asks you first (labels that only name a song, such as "More options for …" or "Play …", don't); logging out, account/settings/preferences pages, and upgrade, Get/Explore/Try Premium or subscribe controls are blocked outright.
 - **Navigation:** `go_to` stays on the starting site.
 
 ## Limits
 
 Defined in `webpage_agent/config.py`:
 
-- `MAX_STEPS = 40` tool calls per run
-- `RUN_LIMIT_USD = 1.50` per run
+- `MAX_STEPS = 150` tool calls per run
+- `RUN_LIMIT_USD = 3.00` per run
 - `TOTAL_LIMIT_USD = 20.00` across all runs
 
 In live tests on the demo store, a full run (search, the substitution question, checkout) cost about $0.05.
@@ -87,7 +127,10 @@ Spend is estimated and tracked in `usage.json` at the project root. If the total
 ## Tests
 
 ```
-.venv\Scripts\python -m pytest
+.venv\Scripts\python -m pytest -q
+node --test "extension/tests/*.test.mjs"
 ```
+
+(Use the file glob for the extension tests; the directory form fails on Node 24.)
 
 The tests make no API calls and never touch your real `usage.json`.

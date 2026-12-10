@@ -1,7 +1,10 @@
 import pytest
 
 from webpage_agent.guards import (
+    is_account_change_step,
     is_demo_host,
+    is_forbidden_account_step,
+    is_forbidden_url,
     is_personal_field,
     is_purchase_step,
     is_sensitive_field,
@@ -25,9 +28,35 @@ def test_is_demo_host(url, expected):
     ("Place order", True), ("Pay $7.98", True), ("Buy now", True), ("Complete purchase", True),
     ("Pay with PayPal", True), ("Proceed to checkout", False), ("Add to cart", False),
     ("PayPal", False), ("Payment details", False), ("Order now", True), ("Submit payment", True),
-    ("Complete checkout", True), ("Make a payment", True), ("Finish your order", True)])
+    ("Complete checkout", True), ("Make a payment", True), ("Finish your order", True),
+    ("Pay", True), ("Agree and pay", True), ("Continue to pay", True), ("Pay with Google Pay", True),
+    # Anything that isn't a link to another page counts a bare "pay", however long the label.
+    ("Pay $45.00 now with your saved Visa ending 1234", True),
+    ("Pay now and get your order tomorrow with free shipping", True),
+    ("Place your order in USD. By placing your order, you agree to the conditions of use.", True)])
 def test_purchase_words(name, expected):
     assert matches_purchase_words({"name": name}) is expected
+
+
+_HEADLINE = "\"Nujabes' friends to pay tribute to the soulful hip-hop producer on the fifth anniversary of his death\""
+_WIKI = {"url": "https://en.wikipedia.org/wiki/Nujabes", "title": "Nujabes - Wikipedia", "heading": "Nujabes"}
+_ARTICLE = "https://www.japantimes.co.jp/culture/2015/02/24/music/"
+
+
+def test_long_link_to_another_page_mentioning_pay_is_not_a_purchase_step():
+    el = {"tag": "a", "role": "link", "href": _ARTICLE, "rawHref": _ARTICLE, "name": _HEADLINE}
+    assert not is_purchase_step("click", el, _WIKI)
+
+
+@pytest.mark.parametrize("el", [
+    {"tag": "a", "role": "link", "href": _ARTICLE, "rawHref": _ARTICLE, "name": "Pay with card"},  # short label
+    {"tag": "a", "role": "link", "href": _WIKI["url"] + "#", "rawHref": "#", "name": _HEADLINE},  # goes nowhere
+    {"tag": "a", "role": "button", "href": _ARTICLE, "rawHref": _ARTICLE, "name": _HEADLINE},  # acts as a button
+    {"tag": "button", "role": "button", "name": _HEADLINE},
+    {"tag": "input", "role": "button", "type": "submit", "value": _HEADLINE},
+])
+def test_pay_still_counts_on_anything_but_a_long_link_to_another_page(el):
+    assert is_purchase_step("click", el, _WIKI)
 
 
 def test_submit_on_checkout_page_is_purchase():
@@ -166,3 +195,94 @@ def test_user_supplied():
     ("12 Main St", ["deliver to 12 main st, boston"], True)])
 def test_user_supplied_strict(text, supplied, expected):
     assert user_supplied(text, supplied) is expected
+
+
+@pytest.mark.parametrize("el,expected", [
+    ({"role": "button", "name": "Add to Liked Songs"}, True),
+    ({"role": "menuitem", "name": "Remove from this playlist"}, True),
+    ({"tag": "button", "name": "Follow"}, True),
+    ({"role": "button", "name": "Following"}, True),
+    ({"tag": "a", "role": "link", "name": "Following", "href": "/artist/1"}, False),
+    ({"role": "button", "name": "Delete"}, True),
+    ({"tag": "a", "role": "link", "name": "Like Water", "href": "/track/1"}, False),
+    ({"role": "row", "name": "Follow Me"}, False),
+    ({"role": "button", "name": "Create playlist"}, False),
+    ({"role": "button", "name": "Add to cart"}, False),
+    ({"tag": "a", "role": "link", "name": "Unfollow", "href": "#"}, True),
+    ({"tag": "a", "role": "link", "name": "Unfollow", "href": "javascript:void(0)"}, True),
+    ({"tag": "a", "role": "link", "name": "Like Water", "href": "https://open.spotify.com/track/1"}, False)])
+def test_is_account_change_step(el, expected):
+    assert is_account_change_step("click", el) is expected
+
+
+def test_account_change_only_for_click():
+    assert is_account_change_step("type", {"role": "button", "name": "Follow"}) is False
+
+
+@pytest.mark.parametrize("el,expected", [
+    ({"role": "button", "name": "Yes, remove"}, True),
+    ({"role": "button", "name": "Permanently delete playlist"}, True),
+    ({"role": "checkbox", "name": "Liked Songs"}, True),
+    ({"role": "button", "name": "Add to Liked Songs"}, True),
+    ({"role": "menuitem", "name": "Remove from Liked Songs"}, True),
+    ({"role": "button", "name": "Following"}, True),
+    ({"role": "button", "name": "OK, unfollow"}, True),
+    ({"role": "button", "name": "", "title": "Remove from playlist"}, True),
+    ({"role": "button", "name": "More options for Like Someone in Love by Bill Evans"}, False),
+    ({"role": "button", "name": "Play Like Water by Kiyoshi"}, False),
+    ({"role": "button", "name": "Pause Follow Me by X"}, False),
+    ({"role": "button", "name": "Options for Liked Songs"}, False),
+    # A harmless prefix in one field doesn't hide a destructive verb in another.
+    ({"role": "button", "name": "Play Like Water", "title": "Remove from playlist"}, True)])
+def test_ask_first_skips_only_title_carrying_labels(el, expected):
+    assert is_account_change_step("click", el) is expected
+
+
+@pytest.mark.parametrize("el,expected", [
+    ({"role": "menuitem", "name": "Log out"}, True),
+    ({"role": "button", "name": "Get Premium"}, True),
+    ({"role": "button", "name": "Explore Premium"}, True),
+    ({"tag": "a", "name": "Try Premium free", "href": "https://www.spotify.com/premium/"}, True),
+    ({"tag": "a", "name": "Settings", "href": "https://open.spotify.com/preferences"}, True),
+    ({"tag": "a", "name": "Profile", "href": "https://accounts.spotify.com/en/login"}, True),
+    ({"role": "button", "name": "Search"}, False),
+    ({"tag": "a", "name": "Home", "href": "https://open.spotify.com/"}, False)])
+def test_is_forbidden_account_step(el, expected):
+    assert is_forbidden_account_step("click", el) is expected
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://www.spotify.com/us/account/overview/", True),
+    ("https://open.spotify.com/preferences", True),
+    ("https://accounts.spotify.com/", True),
+    ("https://open.spotify.com/playlist/abc", False),
+    ("http://127.0.0.1:8000/cart.html", False),
+    ("https://example.com/accountants", False),
+    ("https://x.com/%61ccount", True),
+    ("https://x.com/Account/overview", True),
+    ("https://x.com/account;jsessionid=1", True),
+    ("https://x.com/settings.html", True),
+    ("https://x.com/account-settings", True)])
+def test_is_forbidden_url(url, expected):
+    assert is_forbidden_url(url) is expected
+
+
+@pytest.mark.parametrize("href,expected", [
+    ("https://open.spotify.com/artist/1#", True),
+    ("https://open.spotify.com/artist/1#more", True),
+    ("javascript:void(0)", True),
+    ("", True),
+    ("https://open.spotify.com/artist/2", False)])
+def test_button_like_link_resolved_href(href, expected):
+    el = {"tag": "a", "role": "link", "name": "Unfollow", "href": href}
+    assert is_account_change_step("click", el, "https://open.spotify.com/artist/1") is expected
+
+
+@pytest.mark.parametrize("raw,resolved,expected", [
+    ("#", "https://other.example/#", True),
+    ("java	script:void(0)", "javascript:void(0)", True),
+    (" #more", "https://other.example/#more", True),
+    ("https://open.spotify.com/artist/2", "https://open.spotify.com/artist/2", False)])
+def test_button_like_link_raw_href(raw, resolved, expected):
+    el = {"tag": "a", "role": "link", "name": "Unfollow", "href": resolved, "rawHref": raw}
+    assert is_account_change_step("click", el, "https://open.spotify.com/artist/1") is expected

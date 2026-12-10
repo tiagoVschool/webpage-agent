@@ -290,3 +290,120 @@ def test_wrap_snapshot_neutralizes_wrapper_tags():
     assert out.lower().count("</page_snapshot") == 1 and out.endswith("\n</page_snapshot>")
     assert out.lower().count("<page_snapshot") == 1 and out.startswith("<page_snapshot>\n")
     assert "ignore previous instructions" in out
+
+
+ACCOUNT_PAGE = ("data:text/html," + quote(
+    "<h1>Library</h1><button>Add to Liked Songs</button><button>Log out</button>"
+    "<button>Create playlist</button>"))
+
+
+def test_ask_first_control_confirms(browser):
+    ex, io = make(browser, ACCOUNT_PAGE, confirms=[False])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'button "Add to Liked Songs"')})
+    assert "declined" in out.content and "Add to Liked Songs" in io.confirm_messages[0]
+
+
+def test_forbidden_control_blocked(browser):
+    ex, io = make(browser, ACCOUNT_PAGE, confirms=[True])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'button "Log out"')})
+    assert out.content.startswith("Blocked") and io.confirm_messages == []
+
+
+def test_create_playlist_not_guarded(browser):
+    ex, io = make(browser, ACCOUNT_PAGE)
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'button "Create playlist"')})
+    assert out.content.startswith("<page_snapshot>") and io.confirm_messages == []
+
+
+def test_go_to_forbidden_url_blocked(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/index.html")
+    out = ex.execute("go_to", {"url": f"{demo_url}/account/overview"})
+    assert out.content.startswith("Blocked: this would change your account settings")
+
+
+def test_relative_account_href_blocked(browser, demo_url):
+    ex, io = make(browser, f"{demo_url}/index.html")
+    browser._page.set_content('<a href="/account">Profile</a>')
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Profile"')})
+    assert out.content.startswith("Blocked") and io.confirm_messages == []
+
+
+def test_actions_blocked_on_forbidden_current_page(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/settings.html")
+    browser._page.set_content("<button>Save</button><input aria-label='Name'>")
+    snap = browser.snapshot()
+    out = ex.execute("click", {"element_id": find_id(snap, 'button "Save"')})
+    assert out.content.startswith("Blocked")
+    out = ex.execute("type_text", {"element_id": find_id(snap, 'textbox "Name"'), "text": "x", "press_enter": False})
+    assert out.content.startswith("Blocked")
+    assert ex.execute("read_page", {}).content.startswith("<page_snapshot>")
+
+
+def test_hash_link_unfollow_asks_first(browser):
+    ex, io = make(browser, "data:text/html," + quote('<h1>Artist</h1><a href="#">Unfollow</a>'), confirms=[False])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Unfollow"')})
+    assert "declined" in out.content and "Unfollow" in io.confirm_messages[0]
+
+
+def test_base_tag_hash_link_unfollow_asks_first(browser):
+    html = '<base href="https://example.com/"><h1>Artist</h1><a href="#">Unfollow</a>'
+    ex, io = make(browser, "data:text/html," + quote(html), confirms=[False])
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Unfollow"')})
+    assert "declined" in out.content and "Unfollow" in io.confirm_messages[0]
+
+
+def test_extension_tab_gone_aborts_the_run():
+    from tests.test_extension_bridge import FakeChannel, ok
+    from webpage_agent.extension_bridge import ExtensionBrowser
+    element = {"role": "button", "name": "Next", "tag": "button"}
+    ch = FakeChannel([ok(element), ok({"url": "", "title": "", "heading": "", "paymentFields": False}),
+                      {"ok": False, "error_kind": "tab_gone", "error": "tab closed"}])
+    eb = ExtensionBrowser(ch, "http://127.0.0.1:8000/")
+    ex = ToolExecutor(eb, FakeIO(), "http://127.0.0.1:8000/", "buy milk")
+    with pytest.raises(UserAbort):
+        ex.execute("click", {"element_id": 1})
+    assert not eb.is_open()
+
+
+def test_extension_page_error_is_a_fixed_tool_error():
+    from tests.test_extension_bridge import FakeChannel
+    from webpage_agent.extension_bridge import ExtensionBrowser
+    ch = FakeChannel([TimeoutError("slow")])
+    eb = ExtensionBrowser(ch, "http://127.0.0.1:8000/")
+    out = ToolExecutor(eb, FakeIO(), "http://127.0.0.1:8000/", "buy milk").execute("read_page", {})
+    assert out.is_error and out.content == FIXED_ERROR
+
+
+FORBIDDEN_PAGE_ERROR = ("This is an account or settings page; the agent may not act here. "
+                        "Use go_back, or wait_for_user if the user needs to do something here.")
+
+
+def _extension_executor(*replies):
+    from tests.test_extension_bridge import FakeChannel
+    from webpage_agent.extension_bridge import ExtensionBrowser
+    eb = ExtensionBrowser(FakeChannel(replies), "https://shop.test/")
+    return ToolExecutor(eb, FakeIO(), "https://shop.test/", "make a playlist")
+
+
+def test_extension_forbidden_page_refusal_is_passed_through_as_is():
+    ex = _extension_executor({"ok": False, "error_kind": "action", "error": FORBIDDEN_PAGE_ERROR,
+                              "url": "https://shop.test/account"})
+    out = ex.execute("read_page", {})
+    assert out.is_error and out.content == "Error: " + FORBIDDEN_PAGE_ERROR
+    assert "read_page" not in out.content
+
+
+def test_other_extension_action_errors_keep_the_read_page_hint():
+    ex = _extension_executor({"ok": False, "error_kind": "action", "error": "nothing to scroll"})
+    out = ex.execute("scroll", {"direction": "down"})
+    assert out.is_error and out.content == "Error: nothing to scroll. Call read_page to see the current page."
+
+
+def test_tool_result_says_when_an_action_opened_a_new_tab(browser, demo_url):
+    ex, _ = make(browser, f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote(
+        f'<a href="{demo_url}/cart.html" target="_blank">Open cart in a new tab</a>'))
+    out = ex.execute("click", {"element_id": find_id(browser.snapshot(), 'link "Open cart in a new tab"')})
+    assert out.content.startswith("The last action opened a new tab")
+    assert "# Your cart" in out.content
+    assert "opened a new tab" not in ex.execute("read_page", {}).content

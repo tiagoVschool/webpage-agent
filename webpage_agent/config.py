@@ -4,9 +4,9 @@ from pathlib import Path
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 MAX_TOKENS = 16000
-MAX_STEPS = 40
+MAX_STEPS = 150
 
-RUN_LIMIT_USD = 1.50
+RUN_LIMIT_USD = 3.00
 TOTAL_LIMIT_USD = 20.00
 PRICES_PER_MTOK = {"input": 4.00, "output": 20.00, "cache_write": 5.00, "cache_read": 0.20}
 
@@ -27,3 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_SITE_DIR = PROJECT_ROOT / "demo_site"
 LEDGER_PATH = PROJECT_ROOT / "usage.json"
 PAGE_TOOLS_PATH = Path(__file__).parent / "page_tools.js"
+
+NATIVE_HOST_NAME = "com.webpage_agent.host"
+# Derived from the public key in extension/manifest.json (see extension/tools/make_key.mjs).
+EXTENSION_ID = "ocickfoclggkdkcecbclnnnhcmfdcjhf"

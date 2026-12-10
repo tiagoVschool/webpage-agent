@@ -123,6 +123,13 @@ def test_system_prompt_real_site_rules():
     assert "go_to only works on the starting site; to reach other pages, click links." in flat
 
 
+def test_system_prompt_account_rules():
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert ("Only add to a playlist you created in this run unless the user says otherwise; "
+            "ask before touching anything else in their account.") in flat
+    assert "Don't play songs or videos unless the goal asks you to." in flat
+
+
 @pytest.mark.parametrize("first", [tool("click", {"element_id": 5}, id="a"),
                                    tool("ask_user", {"question": "Which?", "options": []}, id="a")])
 def test_only_first_action_in_a_turn_runs(tmp_path, first):
@@ -210,3 +217,12 @@ def test_user_abort(tmp_path):
     m = FakeModel(resp(tool("ask_user", {"question": "q", "options": []})))
     r, _, _, _ = run(m, tmp_path, ex=FakeExecutor(raise_on="ask_user"))
     assert r.status == "aborted"
+
+
+def test_run_agent_on_cost_callback(tmp_path):
+    calls = []
+    m = FakeModel(resp(tool("read_page", {})), FINISH)
+    r, _, _, ledger = run(m, tmp_path, on_cost=lambda run_cost, total: calls.append((run_cost, total)))
+    assert len(calls) == 2
+    assert calls[0] == approx((0.006, 0.006)) and calls[1] == approx((0.012, 0.012))
+    assert r.cost_usd == approx(0.012) and ledger.total() == approx(0.012)

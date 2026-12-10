@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Webpage Agent</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <label for="goal">Goal</label>
+  <textarea id="goal" rows="3" placeholder="What should the agent do on this page?"></textarea>
+  <div class="row">
+    <button id="start" type="button">Start</button>
+    <button id="stop" type="button" disabled>Stop</button>
+  </div>
+  <p id="notice" role="status"></p>
+  <div id="prompt"></div>
+  <ul id="log" aria-live="polite"></ul>
+  <p id="cost"></p>
+  <p id="summary"></p>
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>
