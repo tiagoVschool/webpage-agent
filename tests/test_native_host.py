@@ -72,9 +72,30 @@ class Ext:
     def types(self):
         return [m["type"] for m in self.seen]
 
+    def close(self):
+        # The extension's end first: the host's reader then sees EOF before its own end closes.
+        for f in (self.ext_out, self.host_in, self.ext_in, self.host_out):
+            try:
+                f.close()
+            except OSError:
+                pass
 
-def test_full_run_finishes(tmp_path):
-    ext = Ext()
+
+@pytest.fixture
+def make_ext():
+    made = []
+
+    def make(**kwargs):
+        made.append(Ext(**kwargs))
+        return made[-1]
+
+    yield make
+    for ext in made:
+        ext.close()
+
+
+def test_full_run_finishes(tmp_path, make_ext):
+    ext = make_ext()
     code, ledger = ext.run_host(tmp_path, FakeModel(FINISH))
     assert code == 0
     assert ext.types().count("status") == 1 and ext.types()[-1] == "finished"
@@ -86,9 +107,9 @@ def test_full_run_finishes(tmp_path):
     assert json.loads(ledger.read_text())["total_usd"] == pytest.approx(0.006)
 
 
-def test_refuses_when_total_reached(tmp_path):
+def test_refuses_when_total_reached(tmp_path, make_ext):
     model = FakeModel(FINISH)
-    ext = Ext()
+    ext = make_ext()
     code, _ = ext.run_host(tmp_path, model, ledger_total=20.0)
     assert code == 0 and model.requests == []
     final = ext.seen[-1]
@@ -96,9 +117,9 @@ def test_refuses_when_total_reached(tmp_path):
     assert final["total_usd"] == 20.0 and final["cost_usd"] == 0.0
 
 
-def test_unreadable_ledger_refuses(tmp_path):
+def test_unreadable_ledger_refuses(tmp_path, make_ext):
     model = FakeModel(FINISH)
-    ext = Ext()
+    ext = make_ext()
     ledger = tmp_path / "usage.json"
     ledger.write_text("not json")
     ext.thread.start()
@@ -113,19 +134,19 @@ def test_unreadable_ledger_refuses(tmp_path):
     assert "usage.json" in ext.seen[-1]["summary"]
 
 
-def test_stop_mid_run_aborts(tmp_path):
-    ext = Ext(stop_on="ask")
+def test_stop_mid_run_aborts(tmp_path, make_ext):
+    ext = make_ext(stop_on="ask")
     model = FakeModel(resp(tool("ask_user", {"question": "Which one?", "options": ["a", "b"]})))
     code, _ = ext.run_host(tmp_path, model)
     assert code == 0
     assert "ask" in ext.types() and ext.seen[-1]["status"] == "aborted"
 
 
-def test_model_crash_reports_error_then_finished(tmp_path):
+def test_model_crash_reports_error_then_finished(tmp_path, make_ext):
     def boom(params):
         raise RuntimeError("kaboom")
 
-    ext = Ext()
+    ext = make_ext()
     code, _ = ext.run_host(tmp_path, boom)
     assert code == 1
     assert ext.types()[-2:] == ["error", "finished"]
@@ -136,12 +157,13 @@ def test_no_start_returns_2(tmp_path):
     r, w = os.pipe()
     os.close(w)  # EOF at once
     out = io.BytesIO()
-    assert native_host.run_host(os.fdopen(r, "rb"), out, ledger_path=tmp_path / "u.json") == 2
+    with os.fdopen(r, "rb") as inp:
+        assert native_host.run_host(inp, out, ledger_path=tmp_path / "u.json") == 2
     assert out.getvalue() == b""
 
 
-def test_host_stdout_contains_only_frames(tmp_path, monkeypatch, capfd):
-    ext = Ext()
+def test_host_stdout_contains_only_frames(tmp_path, monkeypatch, capfd, make_ext):
+    ext = make_ext()
 
     def noisy(params):
         print("noise")
