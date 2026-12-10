@@ -11,8 +11,8 @@ _PURCHASE_RE = re.compile(
     r"|confirm and pay|checkout and pay|purchase now|make (a )?payment)\b",
     re.I,
 )
-# A bare "pay" counts only on a short label ("Pay $7.98", "Agree and pay"). In a longer one, such as
-# a headline ("friends to pay tribute to ..."), it is prose. Checkout pages have their own checks.
+# A bare "pay" always counts, except in a long label on a link to another page: that is a headline
+# ("friends to pay tribute to ..."), not a control. Fails closed for buttons and links that go nowhere.
 _PAY_RE = re.compile(r"\bpay\b", re.I)
 _SHORT_LABEL_WORDS = 5
 _CHECKOUT_RE = re.compile(r"checkout|check-out|payment|review (your )?order|place (your )?order", re.I)
@@ -52,14 +52,21 @@ def looks_like_checkout(page: dict) -> bool:
     return any(_CHECKOUT_RE.search(_s(page, k)) for k in ("url", "title", "heading"))
 
 
-def _is_purchase_text(text: str) -> bool:
+def _is_purchase_text(text: str, navigation_link: bool) -> bool:
     if _PURCHASE_RE.search(text):
         return True
-    return bool(_PAY_RE.search(text)) and len(text.split()) <= _SHORT_LABEL_WORDS
+    if not _PAY_RE.search(text):
+        return False
+    return not (navigation_link and len(text.split()) > _SHORT_LABEL_WORDS)
 
 
-def matches_purchase_words(element: dict) -> bool:
-    return any(_is_purchase_text(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
+def _is_navigation_link(element: dict, page_url: str = "") -> bool:
+    return _s(element, "role").lower() == "link" and not _is_inert_href(element, page_url)
+
+
+def matches_purchase_words(element: dict, page_url: str = "") -> bool:
+    nav = _is_navigation_link(element, page_url)
+    return any(_is_purchase_text(_s(element, k), nav) for k in ("name", "text", "label", "value", "title"))
 
 
 _URL_JUNK_RE = re.compile(r"[\x00-\x20\x7f]")  # the browser ignores these inside a URL
@@ -98,7 +105,7 @@ def _is_search_control(element: dict) -> bool:
 def is_purchase_step(
     action: Literal["click", "type", "select"], element: dict, page: dict, press_enter: bool = False
 ) -> bool:
-    if matches_purchase_words(element):
+    if matches_purchase_words(element, _s(page, "url")):
         return True
     checkout = looks_like_checkout(page)
     demo = is_demo_host(_s(page, "url"))

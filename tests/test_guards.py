@@ -29,23 +29,34 @@ def test_is_demo_host(url, expected):
     ("Pay with PayPal", True), ("Proceed to checkout", False), ("Add to cart", False),
     ("PayPal", False), ("Payment details", False), ("Order now", True), ("Submit payment", True),
     ("Complete checkout", True), ("Make a payment", True), ("Finish your order", True),
-    # A bare "pay" counts on a short label, not inside a sentence such as a headline.
     ("Pay", True), ("Agree and pay", True), ("Continue to pay", True), ("Pay with Google Pay", True),
-    ("Pay securely with your card", True),
-    ("Nujabes' friends to pay tribute to the soulful hip-hop producer on the fifth anniversary", False),
-    ("How the new law changes what you pay for groceries", False),
-    # Strong phrases still count anywhere, however long the label.
+    # Anything that isn't a link to another page counts a bare "pay", however long the label.
+    ("Pay $45.00 now with your saved Visa ending 1234", True),
     ("Pay now and get your order tomorrow with free shipping", True),
     ("Place your order in USD. By placing your order, you agree to the conditions of use.", True)])
 def test_purchase_words(name, expected):
     assert matches_purchase_words({"name": name}) is expected
 
 
-def test_long_link_mentioning_pay_is_not_a_purchase_step():
-    el = {"tag": "a", "role": "link", "href": "https://www.japantimes.co.jp/culture/2015/02/24/music/",
-          "name": "\"Nujabes' friends to pay tribute to the soulful hip-hop producer on the fifth anniversary of his death\""}
-    page = {"url": "https://en.wikipedia.org/wiki/Nujabes", "title": "Nujabes - Wikipedia", "heading": "Nujabes"}
-    assert not is_purchase_step("click", el, page)
+_HEADLINE = "\"Nujabes' friends to pay tribute to the soulful hip-hop producer on the fifth anniversary of his death\""
+_WIKI = {"url": "https://en.wikipedia.org/wiki/Nujabes", "title": "Nujabes - Wikipedia", "heading": "Nujabes"}
+_ARTICLE = "https://www.japantimes.co.jp/culture/2015/02/24/music/"
+
+
+def test_long_link_to_another_page_mentioning_pay_is_not_a_purchase_step():
+    el = {"tag": "a", "role": "link", "href": _ARTICLE, "rawHref": _ARTICLE, "name": _HEADLINE}
+    assert not is_purchase_step("click", el, _WIKI)
+
+
+@pytest.mark.parametrize("el", [
+    {"tag": "a", "role": "link", "href": _ARTICLE, "rawHref": _ARTICLE, "name": "Pay with card"},  # short label
+    {"tag": "a", "role": "link", "href": _WIKI["url"] + "#", "rawHref": "#", "name": _HEADLINE},  # goes nowhere
+    {"tag": "a", "role": "button", "href": _ARTICLE, "rawHref": _ARTICLE, "name": _HEADLINE},  # acts as a button
+    {"tag": "button", "role": "button", "name": _HEADLINE},
+    {"tag": "input", "role": "button", "type": "submit", "value": _HEADLINE},
+])
+def test_pay_still_counts_on_anything_but_a_long_link_to_another_page(el):
+    assert is_purchase_step("click", el, _WIKI)
 
 
 def test_submit_on_checkout_page_is_purchase():
