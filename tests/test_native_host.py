@@ -191,7 +191,7 @@ def test_host_stdout_contains_only_frames(tmp_path, monkeypatch, capfd, make_ext
     ext.thread.join(T)
     assert box["code"] == 0 and ext.seen[-1]["status"] == "finished"
     log = (tmp_path / "webpage-agent" / "host.log").read_text(encoding="utf-8")
-    assert "step 1: read_page -> ok | page https://shop.test/" in log  # the run log reaches host.log
-    assert "step 2: finish -> finished | page https://shop.test/" in log
+    assert "step 1: read_page -> ok | page https://shop.test\n" in log  # the run log reaches host.log
+    assert "step 2: finish -> finished | page https://shop.test\n" in log
     assert "noise" in capfd.readouterr().err
     assert (tmp_path / "webpage-agent" / "host.log").exists()

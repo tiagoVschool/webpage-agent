@@ -215,7 +215,7 @@ def test_each_step_is_logged_without_typed_text_or_private_content(caplog):
     import logging
     from webpage_agent.errors import BrowserActionError
     field = {"tag": "input", "role": "searchbox", "type": "search", "name": "Search"}
-    ex = stub_executor(element=field, url="https://me:pw@shop.test/list?user=me#top", start="https://shop.test/",
+    ex = stub_executor(element=field, url="https://me:pw@shop.test/search/oat%20milk?user=me#top", start="https://shop.test/",
                        io=FakeIO(answers=["Quart for Ana"]))
     ex.browser.type_text = lambda *a: None
     ex.browser.click = lambda *a: None
@@ -227,17 +227,17 @@ def test_each_step_is_logged_without_typed_text_or_private_content(caplog):
     with caplog.at_level(logging.INFO, logger="webpage_agent.tools"):
         ex.execute("read_page", {})
         ex.execute("type_text", {"element_id": 2, "text": "oat milk 1 litre", "press_enter": True})
-        ex.execute("go_to", {"url": "https://me:pw@evil.test/x?token=abc"})
+        ex.execute("go_to", {"url": "https://me:pw@evil.test/search/oat milk?token=abc"})
         ex.execute("scroll", {"direction": "down\nstep 9: fake", "extra": 1})
         ex.execute("click", {"element_id": "7\nstep 99: fake line"})
         ex.execute("select_option", {"element_id": 4, "option": "Secret Plan"})
         ex.execute("ask_user", {"question": "Which size is best for Ana?", "options": ["Quart"]})
         ex.execute("finish", {"summary": "Bought oat milk for Ana"})
-    page = " | page https://shop.test/list"
+    page = " | page https://shop.test"  # the site only: a path can hold search words
     assert [r.getMessage() for r in caplog.records] == [
         "step 1: read_page -> ok" + page,
         "step 2: type_text element 2, 16 characters, Enter -> ok" + page,
-        "step 3: go_to https://evil.test/x -> Blocked: go_to only allows pages on shop.test." + page,
+        "step 3: go_to https://evil.test -> Blocked: go_to only allows pages on shop.test." + page,
         "step 4: scroll ? -> Error: invalid input for scroll. Call the tool again with all required fields." + page,
         "step 5: click element ? -> ok" + page,
         "step 6: select_option element 4 -> error (details not logged)" + page,
@@ -245,7 +245,7 @@ def test_each_step_is_logged_without_typed_text_or_private_content(caplog):
         "step 8: finish -> finished" + page,
     ]
     text = caplog.text
-    for secret in ("oat milk", "Ana", "Quart", "token", "user=me", "pw@", "me:", "Secret", "Gold", "fake"):
+    for secret in ("oat", "search", "Ana", "Quart", "token", "user=me", "pw@", "me:", "Secret", "Gold", "fake"):
         assert secret not in text
 
 

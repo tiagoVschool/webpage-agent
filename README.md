@@ -73,7 +73,7 @@ The agent asks its questions and confirmations in the panel. **Stop** ends the r
 
 Keep the agent's tab visible while it works: Chrome slows down background tabs, and the panel shows a tip if the tab is hidden.
 
-Each run's steps are logged to `%LOCALAPPDATA%\webpage-agent\host.log`: which tool ran, on which element, what came of it and on which page (without the part after `?`). Nothing you type or answer goes there, and no page text: only the app's own fixed messages are logged word for word, anything else just as an error.
+Each run's steps are logged to `%LOCALAPPDATA%\webpage-agent\host.log`: which tool ran, on which element, what came of it and on which site (the site only, never the rest of the address). Nothing you type or answer goes there, and no page text: only the app's own fixed messages are logged word for word, anything else just as an error.
 
 Rules for real accounts:
 

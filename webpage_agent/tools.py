@@ -133,7 +133,8 @@ def _clean(text: str, limit: int = 160) -> str:
 
 
 def _where(url: str | None) -> str:
-    """The address without user:password, query or fragment, which can carry personal details."""
+    """Only the site (scheme, host, port): a path can hold search words (/search/<words>, /wiki/<term>)
+    and user:password, query and fragment can hold personal details."""
     try:
         p = urlsplit(url or "")
         host, port = p.hostname, p.port
@@ -141,7 +142,7 @@ def _where(url: str | None) -> str:
         return ""
     if not host:
         return ""
-    return _clean(f"{p.scheme}://{host}{f':{port}' if port else ''}{p.path}", 200)
+    return _clean(f"{p.scheme}://{host}{f':{port}' if port else ''}", 200)
 
 
 def _step_label(name: str, tool_input) -> str:
