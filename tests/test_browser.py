@@ -77,12 +77,13 @@ _LONG_PAGE = "<h1>Long</h1>" + "".join(f'<p><a href="#{i}">Item {i}</a></p>' for
 
 
 @pytest.mark.parametrize("layer", [
-    '<ul role="menu"><li><button role="menuitem">Add to playlist</button></li></ul>',
-    '<div role="dialog"><button role="menuitem">Add to playlist</button></div>',
-    '<dialog open><button role="menuitem">Add to playlist</button></dialog>',
+    '<ul role="menu" style="position:fixed;top:10px;left:10px"><li><button role="menuitem">Add to playlist</button></li></ul>',
+    '<div role="dialog" style="position:fixed;top:10px;left:10px"><button role="menuitem">Add to playlist</button></div>',
+    '<dialog open style="position:fixed;top:10px"><button role="menuitem">Add to playlist</button></dialog>',
 ])
 def test_open_menu_at_the_end_of_a_long_page_is_listed_first(browser, demo_url, layer):
-    # Sites like Spotify add an opened menu as the last element of the page, past the size cap.
+    # Sites like Spotify add an opened menu as the last element of the page, past the size cap,
+    # and draw it on screen.
     browser.start(f"{demo_url}/index.html")
     browser.go_to("data:text/html," + quote(_LONG_PAGE + layer))
     snap = browser.snapshot(max_chars=2000)
@@ -95,7 +96,7 @@ def test_open_menu_at_the_end_of_a_long_page_is_listed_first(browser, demo_url, 
 def test_menu_inside_a_dialog_is_listed_once(browser, demo_url):
     browser.start(f"{demo_url}/index.html")
     browser.go_to("data:text/html," + quote(
-        _LONG_PAGE + '<div role="dialog"><p>Pick one</p><ul role="menu"><li role="menuitem">Add to playlist</li></ul></div>'))
+        _LONG_PAGE + '<div role="dialog" style="position:fixed;top:10px;left:10px"><p>Pick one</p><ul role="menu"><li role="menuitem">Add to playlist</li></ul></div>'))
     snap = browser.snapshot(max_chars=2000)
     assert snap.count("Add to playlist") == 1 and snap.count("Open menu or dialog") == 1
     assert snap.index("Pick one") < snap.index("Add to playlist") < snap.index("Rest of the page")
@@ -171,6 +172,19 @@ def test_scroll_moves_the_list_in_an_open_menu_before_the_page(browser, demo_url
     browser.scroll("down")
     assert _scroll_tops(browser, "menu") != [0]
     assert browser._page.evaluate("window.scrollY") == 0
+
+
+def test_an_off_screen_drawer_is_not_an_open_menu(browser, demo_url):
+    # Some sites keep a closed nav drawer in the page, moved off-screen, still marked as a dialog.
+    browser.start(f"{demo_url}/index.html")
+    items = "".join(f'<li><a href="#n{i}">Nav {i}</a></li>' for i in range(60))
+    browser.go_to("data:text/html," + quote(
+        _LONG_PAGE + f'<ul id="drawer" role="dialog" style="position:fixed;left:0;top:0;width:250px;height:300px;'
+        f'overflow-y:auto;margin:0;transform:translateX(-100%)">{items}</ul>'))
+    snap = browser.snapshot(max_chars=2000)
+    assert "Open menu or dialog" not in snap.split("\n\n", 1)[1]
+    browser.scroll("down")
+    assert browser._page.evaluate("window.scrollY") > 0 and _scroll_tops(browser, "drawer") == [0]
 
 
 def test_scroll_still_moves_the_page_over_a_small_box_at_the_centre(browser, demo_url):

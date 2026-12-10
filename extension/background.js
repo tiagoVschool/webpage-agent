@@ -9,6 +9,7 @@ const QUIET_MS = 300;
 const HIDDEN_QUIET_MS = 1100; // Chrome runs a hidden tab's timers about once a second
 const HIGHLIGHT_MS = 600;
 const VISIBILITY_PROBE_MS = 2000; // a page that can't say whether it is hidden counts as visible
+const MIN_ACTION_MS = 1000; // an action needs at least this much of the budget left to start
 // Python passes an error ending with this on as is, instead of advising read_page (which would act here).
 const LEAVE_ADVICE = "Use go_back, or wait_for_user if the user needs to do something here.";
 const FORBIDDEN_MSG = "This is an account or settings page; the agent may not act here. " + LEAVE_ADVICE;
@@ -344,7 +345,8 @@ export async function runCommand(msg) {
     let untouched = isForbiddenUrl(tab.url);
     const approved = untouched || (runApprovedOrigins.has(origin) && (await isGranted(origin)));
     if (!alive()) return null;
-    if (!approved && leaves) untouched = true;
+    const leavingUnapproved = !approved && leaves;
+    if (leavingUnapproved) untouched = true;
     else if (!approved) {
       const answer = await askPermission(origin);
       if (!alive()) return null;
@@ -400,7 +402,8 @@ export async function runCommand(msg) {
       if (!alive()) return null;
       const bad = refuse(now) || (originOf(now.url) !== origin ? fail("the page changed while waiting for permission") : null);
       if (bad) return await withUrl(bad);
-      if (left() <= 0) return await withUrl(fail(NO_ANSWER_MSG, "page")); // out of time: don't start the action
+      // Nearly out of time: don't start the action, so a timeout never leaves it in doubt.
+      if (left() < MIN_ACTION_MS) return await withUrl(fail(NO_ANSWER_MSG, "page"));
       acting = true; // stays on through the settle, so a tab opened late is still the action's
       actionSent = isAction;
       result = await callPage(tabId, name, PAGE_ARGS[name](msg), left());
@@ -429,11 +432,23 @@ export async function runCommand(msg) {
     }
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
+    if (name === "go_back" && leavingUnapproved) {
+      // Back within a site the user didn't allow (e.g. an app's own history): say so, so the agent goes
+      // back further instead of reading the page, which would ask the user about that site again.
+      let now;
+      try { now = await chrome.tabs.get(agentTabId); } catch { /* gone: the next command says so */ }
+      if (!alive()) return null;
+      if (now && originOf(now.url) === origin && !runApprovedOrigins.has(origin)) {
+        return await withUrl(fail(`still on ${origin}, which isn't allowed in this run; `
+          + `go_to can open the starting site. ${LEAVE_ADVICE}`));
+      }
+    }
     return await withUrl(isAction && result === undefined ? { ok: true } : { ok: true, result });
   } catch (e) {
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
-    if (e instanceof PageTimeout) return await withUrl(fail(actionSent ? LATE_ACTION_MSG : NO_ANSWER_MSG, "page"));
+    // Fixed text, so it may reach the model as an action error: it should check before trying again.
+    if (e instanceof PageTimeout) return await withUrl(actionSent ? fail(LATE_ACTION_MSG) : fail(NO_ANSWER_MSG, "page"));
     return await withUrl(fail("the browser action failed", "page"));
   } finally {
     if (alive()) { acting = false; busy = false; }

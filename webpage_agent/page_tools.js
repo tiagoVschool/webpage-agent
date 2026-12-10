@@ -124,8 +124,14 @@
   // past the snapshot's size cap, so collect() lists them first.
   function openLayers() {
     return Array.from(document.querySelectorAll(LAYER_SEL)).filter(
-      (el) => visible(el) && !(el.parentElement && el.parentElement.closest(LAYER_SEL))
+      (el) => visible(el) && onScreen(el) && !(el.parentElement && el.parentElement.closest(LAYER_SEL))
     );
+  }
+
+  // At least partly inside the viewport: a drawer moved off-screen is closed, even if still in the page.
+  function onScreen(el) {
+    const r = el.getBoundingClientRect();
+    return r.right > 0 && r.bottom > 0 && r.left < window.innerWidth && r.top < window.innerHeight;
   }
 
   // Walk the DOM in order, producing items: {kind: "el"|"heading"|"text", el, text, level}.
@@ -408,7 +414,7 @@
     for (let i = layers.length - 1; i >= 0; i--) {
       let best = null;
       for (const el of [layers[i], ...layers[i].querySelectorAll("*")]) {
-        if (!canScroll(el, sign)) continue;
+        if (!canScroll(el, sign) || !onScreen(el)) continue;
         const r = el.getBoundingClientRect();
         if (!best || r.width * r.height > best.area) best = { el, area: r.width * r.height };
       }

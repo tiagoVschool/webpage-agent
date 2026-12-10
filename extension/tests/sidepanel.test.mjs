@@ -270,8 +270,9 @@ test("answered prompts stay in the log, once each, after the run ends", async ()
   const fire = (m) => p.port().onMessage.fire(m);
   fire({ type: "confirm", id: 4, message: 'About to click "Remove" on page "Test". Allow?' });
   const allow = buttonIn(p.ids.prompt, "Allow");
-  allow.click();
-  allow.click(); // a double click records once
+  allow.handlers.click.forEach((f) => f({})); // a double click (both events already queued) answers once
+  allow.handlers.click.forEach((f) => f({}));
+  assert.equal(p.port().sent.filter((m) => m.type === "confirm_result").length, 1);
   fire({ type: "ask", id: 5, question: "Which size?", options: ["Quart"] });
   buttonIn(p.ids.prompt, "Quart").click();
   fire({ type: "ask", id: 6, question: "Which milk?", options: [] });
@@ -289,6 +290,33 @@ test("answered prompts stay in the log, once each, after the run ends", async ()
     'Which milk? You answered "oat".',
     'Sign in, then continue. You clicked "I\'m done".',
     "The agent wants to continue on https://a.test — Allow? You chose Deny.",
+  ]);
+});
+
+test("the log records what came of Allow on a site prompt, not just the click", async () => {
+  const p = await openPanel();
+  await startRunIn(p);
+  const fire = (m) => p.port().onMessage.fire(m);
+  const lines = () => p.ids.log.children.map((li) => li.textContent);
+  globalThis.chrome.permissions.request = async () => true;
+  fire({ type: "permission", origin: "https://a.test" });
+  buttonIn(p.ids.prompt, "Allow").click();
+  await tick();
+  globalThis.chrome.permissions.request = async () => false; // the user declines Chrome's own dialog
+  fire({ type: "permission", origin: "https://b.test" });
+  buttonIn(p.ids.prompt, "Allow").click();
+  await tick();
+  let answer;
+  globalThis.chrome.permissions.request = () => new Promise((r) => { answer = r; });
+  fire({ type: "permission", origin: "https://c.test" });
+  buttonIn(p.ids.prompt, "Allow").click();
+  fire({ type: "permission_cancel", origin: "https://c.test" }); // the worker stopped waiting first
+  answer(true);
+  await tick();
+  assert.deepEqual(lines(), [
+    "The agent wants to continue on https://a.test — Allow? You chose Allow.",
+    "The agent wants to continue on https://b.test — Allow? Not allowed: Chrome's permission was declined.",
+    "The agent wants to continue on https://c.test — Allow? You chose Allow, but the agent had already stopped waiting.",
   ]);
 });
 

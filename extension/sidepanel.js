@@ -118,15 +118,18 @@ function init() {
     clearPrompt();
     promptBox.appendChild(el("p", text));
     const controls = [];
-    pending = { origin, controls };
+    const mine = { origin, controls };
+    pending = mine;
+    const record = (choice) => addLog(`${text} ${choice}`, "answer");
+    // Locks the prompt on its first answer; false for any later one. Logs `choice` when given.
     const answered = (choice) => {
       if (controls.some((c) => c.disabled)) return false;
       controls.forEach((c) => { c.disabled = true; });
-      addLog(`${text} ${choice}`, "answer");
+      if (choice) record(choice);
       return true;
     };
     const send = (msg, choice) => { if (answered(choice)) post(msg); };
-    build(promptBox, controls, send, answered);
+    build(promptBox, controls, { send, answered, record, current: () => pending === mine });
   }
   const button = (label, controls, onClick) => {
     const b = el("button", label);
@@ -137,7 +140,7 @@ function init() {
   };
 
   function showAsk(m) {
-    showPrompt(m.question, (box, controls, send) => {
+    showPrompt(m.question, (box, controls, { send }) => {
       const row = el("div", undefined, "buttons");
       const text = el("input");
       text.type = "text";
@@ -160,7 +163,7 @@ function init() {
   }
 
   function showConfirm(m) {
-    showPrompt(m.message, (box, controls, send) => {
+    showPrompt(m.message, (box, controls, { send }) => {
       const row = el("div", undefined, "buttons");
       row.append(
         button("Allow", controls, () => send({ type: "confirm_result", id: m.id, allowed: true }, "You chose Allow.")),
@@ -171,7 +174,7 @@ function init() {
   }
 
   function showWait(m) {
-    showPrompt(m.instructions, (box, controls, send) => {
+    showPrompt(m.instructions, (box, controls, { send }) => {
       const row = el("div", undefined, "buttons");
       row.appendChild(button("I'm done", controls, () => send({ type: "user_done", id: m.id }, 'You clicked "I\'m done".')));
       box.appendChild(row);
@@ -179,13 +182,16 @@ function init() {
   }
 
   function showPermission(m) {
-    showPrompt(`The agent wants to continue on ${m.origin} — Allow?`, (box, controls, send, answered) => {
+    showPrompt(`The agent wants to continue on ${m.origin} — Allow?`, (box, controls, { answered, record, current }) => {
       const row = el("div", undefined, "buttons");
       const decide = (allow) => {
-        if (!answered(allow ? "You chose Allow." : "You chose Deny.")) return;
-        // permissions.request runs inside this click handler, so the user gesture is intact.
-        if (allow) permissionFlow({ chrome, origin: m.origin, post });
-        else post({ type: "permission_result", origin: m.origin, granted: false });
+        if (!answered(allow ? null : "You chose Deny.")) return;
+        if (!allow) return post({ type: "permission_result", origin: m.origin, granted: false });
+        // permissions.request runs inside this click handler, so the user gesture is intact. The log says
+        // what came of it: Chrome's own dialog can still be declined, or the agent may have stopped waiting.
+        permissionFlow({ chrome, origin: m.origin, post }).then((granted) => record(
+          !current() ? "You chose Allow, but the agent had already stopped waiting."
+            : granted ? "You chose Allow." : "Not allowed: Chrome's permission was declined."));
       };
       row.append(button("Allow", controls, () => decide(true)), button("Deny", controls, () => decide(false)));
       box.appendChild(row);

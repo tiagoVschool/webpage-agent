@@ -181,17 +181,56 @@ test("a denied permission replies with an action error", async () => {
 });
 
 test("go_back and go_to leave a site not allowed in this run without asking or touching it", async () => {
-  const c = await started({ canGoBack: true });
+  // Chrome still allows news.test from an earlier run; this run never approved it.
+  const c = await started({ granted: ["https://shop.test", "https://news.test"] });
+  c.chrome.tabs.goBack = async (id) => { c.wentBack = id; c.tabs_[id].url = "https://shop.test/cart"; };
   c.tabs_[1].url = "https://news.test/article"; // a link took the tab here; the user denied this site
   const back = await c.mod.runCommand({ type: "go_back", id: 1 });
-  assert.equal(back.ok, true);
-  assert.equal(c.wentBack, 1);
+  assert.deepEqual([back.ok, back.url, c.wentBack], [true, "https://shop.test/cart", 1]);
   c.tabs_[1].url = "https://news.test/article";
   const to = await c.mod.runCommand({ type: "go_to", id: 2, url: "https://shop.test/" });
   assert.equal(to.ok, true);
   assert.deepEqual(c.updates.at(-1), [1, { url: "https://shop.test/" }]);
   assert.equal(c.scripts.length, 0);
   assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+  c.tabs_[1].url = "https://news.test/article"; // reading the site is still asked about
+  sendHost(c, { type: "snapshot", id: 3, max_chars: 10 });
+  await flush();
+  assert.deepEqual(c.panel.sent.at(-1), { type: "permission", origin: "https://news.test" });
+  assert.equal(c.scripts.length, 0);
+});
+
+test("go_back that stays on a site not allowed in this run says so instead of ok", async () => {
+  const c = await started();
+  c.chrome.tabs.goBack = async (id) => { c.wentBack = id; c.tabs_[id].url = "https://news.test/front"; };
+  c.tabs_[1].url = "https://news.test/article";
+  const r = await c.mod.runCommand({ type: "go_back", id: 1 });
+  assert.deepEqual([r.ok, r.error_kind, r.url], [false, "action", "https://news.test/front"]);
+  assert.equal(r.error, "still on https://news.test, which isn't allowed in this run; go_to can open the "
+    + "starting site. Use go_back, or wait_for_user if the user needs to do something here.");
+  assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+});
+
+test("a late reply from the page is a page error, never success", async () => {
+  const c = await started({
+    onPageCall: (cc, inj) => { cc.pageResult = inj.args[0] === "click" ? { __late: true } : { text: "SNAP" }; },
+  });
+  const r = await c.mod.runCommand({ type: "click", id: 1, element_id: 3 });
+  assert.deepEqual([r.ok, r.error_kind, r.error], [false, "page", "the browser action failed"]);
+});
+
+test("with under 1 s of the budget left, the action is not started", async (t) => {
+  const c = await started({ granted: [] });
+  c.mod.settings.permissionTimeoutMs = 27500;
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "click", id: 1, element_id: 3 });
+  await advance(t, 26600); // the prompt is answered late; the 600 ms highlight then leaves under 1 s
+  c.granted.add("https://shop.test");
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://shop.test", granted: true });
+  await advance(t, 700);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.error], [1, false, "page", "the page did not respond"]);
+  assert.ok(!c.scripts.some((s) => s.args && s.args[0] === "click"));
 });
 
 test("a page action that starts after its time is up does nothing", async () => {
@@ -225,7 +264,7 @@ test("an action the page never answers says it may still have happened", async (
   await advance(t, 20700);
   const r = lastReply(c);
   assert.deepEqual([r.id, r.ok, r.error_kind, r.error],
-    [1, false, "page", "the page did not respond; the action may still have happened"]);
+    [1, false, "action", "the page did not respond; the action may still have happened"]);
 });
 
 test("a visibility check the page never answers costs at most 2 s of the budget", async (t) => {
