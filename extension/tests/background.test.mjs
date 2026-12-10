@@ -47,6 +47,7 @@ function makeChrome(opts = {}) {
         if (opts.scriptThrows) throw new Error("Frame was removed");
         if (inj.files) { c.injected = true; return [{ result: undefined }]; }
         if (inj.args && inj.args[0] === "__check") return [{ result: c.injected }];
+        if (inj.args && inj.args[0] === "__visibility" && opts.visibilityHangs) await new Promise(() => {});
         if (inj.args && inj.args[0] === "__visibility") return [{ result: c.visibility }];
         if (inj.args && inj.args[0] === "__canGoBack") await opts.onBack?.(c);
         if (inj.args && inj.args[0] === "__canGoBack") return [{ result: opts.canGoBack ?? false }];
@@ -140,7 +141,7 @@ test("snapshot command is answered with the url from chrome.tabs", async () => {
   assert.equal(r.url, "https://shop.test/real");
   const call = c.scripts.find((s) => s.func && s.args && s.args[0] === "snapshot");
   assert.equal(call.world, "ISOLATED");
-  assert.deepEqual(call.args, ["snapshot", [500]]);
+  assert.deepEqual(call.args.slice(0, 2), ["snapshot", [500]]); // then the time the worker stops waiting
 });
 
 test("page_tools.js is injected into the isolated world when missing", async () => {
@@ -174,7 +175,67 @@ test("a denied permission replies with an action error", async () => {
   const r = lastReply(c);
   assert.equal(r.ok, false);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "permission denied for https://shop.test");
+  // Ends with the advice Python passes on as is, so the model leaves instead of reading the page again.
+  assert.equal(r.error, "permission denied for https://shop.test. "
+    + "Use go_back, or wait_for_user if the user needs to do something here.");
+});
+
+test("go_back and go_to leave a site not allowed in this run without asking or touching it", async () => {
+  const c = await started({ canGoBack: true });
+  c.tabs_[1].url = "https://news.test/article"; // a link took the tab here; the user denied this site
+  const back = await c.mod.runCommand({ type: "go_back", id: 1 });
+  assert.equal(back.ok, true);
+  assert.equal(c.wentBack, 1);
+  c.tabs_[1].url = "https://news.test/article";
+  const to = await c.mod.runCommand({ type: "go_to", id: 2, url: "https://shop.test/" });
+  assert.equal(to.ok, true);
+  assert.deepEqual(c.updates.at(-1), [1, { url: "https://shop.test/" }]);
+  assert.equal(c.scripts.length, 0);
+  assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+});
+
+test("a page action that starts after its time is up does nothing", async () => {
+  const c = await started();
+  const t0 = Date.now();
+  await c.mod.runCommand({ type: "click", id: 1, element_id: 3 });
+  const inj = c.scripts.find((s) => s.args && s.args[0] === "click");
+  const until = inj.args[2];
+  assert.ok(until > t0 && until <= Date.now() + c.mod.settings.pageTimeoutMs);
+  let clicks = 0;
+  globalThis.window = { __agent: { snapshot() {}, click: () => { clicks++; return { ok: true }; } } };
+  const realNow = Date.now;
+  try {
+    Date.now = () => until; // on time: acts
+    assert.deepEqual(inj.func(...inj.args), { ok: true });
+    Date.now = () => until + 1; // late (the worker already said the page did not respond): does nothing
+    assert.deepEqual(inj.func(...inj.args), { __late: true });
+    assert.equal(clicks, 1);
+  } finally {
+    Date.now = realNow;
+    delete globalThis.window;
+  }
+});
+
+test("an action the page never answers says it may still have happened", async (t) => {
+  const c = await started({
+    onPageCall: (cc, inj) => (inj.args[0] === "click" ? new Promise(() => {}) : undefined),
+  });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "click", id: 1, element_id: 3 });
+  await advance(t, 20700);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.error],
+    [1, false, "page", "the page did not respond; the action may still have happened"]);
+});
+
+test("a visibility check the page never answers costs at most 2 s of the budget", async (t) => {
+  const c = await started({ visibilityHangs: true });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 10 });
+  await advance(t, 1900);
+  assert.equal(lastReply(c), undefined);
+  await advance(t, 200);
+  assert.deepEqual([lastReply(c).id, lastReply(c).ok], [1, true]);
 });
 
 test("account pages are refused without prompting", async () => {
@@ -195,7 +256,7 @@ test("a page_tools failure becomes an action error", async () => {
   await new Promise((r) => setTimeout(r, 1200));
   const r = lastReply(c);
   const click = c.scripts.find((s) => s.args && s.args[0] === "click");
-  assert.deepEqual(click.args, ["click", [3]]);
+  assert.deepEqual(click.args.slice(0, 2), ["click", [3]]);
   assert.equal(r.ok, false);
   assert.equal(r.error_kind, "action");
   assert.equal(r.error, "element 3 is disabled");
@@ -366,7 +427,8 @@ test("the permission wait times out", async () => {
   await new Promise((r) => setTimeout(r, 150));
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "permission not granted in time for https://shop.test");
+  assert.equal(r.error, "permission not granted in time for https://shop.test. "
+    + "Use go_back, or wait_for_user if the user needs to do something here.");
   assert.equal(c.mod.settings.permissionTimeoutMs, 50);
   c.mod.settings.permissionTimeoutMs = 25000;
 });
@@ -881,7 +943,8 @@ test("F7: Allow is re-checked with Chrome before the site is approved", async ()
   await flush();
   c.panel.onMessage.fire({ type: "permission_result", origin: "https://other.test", granted: true }); // Chrome disagrees
   await flush();
-  assert.equal(lastReply(c).error, "permission denied for https://other.test");
+  assert.equal(lastReply(c).error, "permission denied for https://other.test. "
+    + "Use go_back, or wait_for_user if the user needs to do something here.");
   sendHost(c, { type: "snapshot", id: 2, max_chars: 1 });
   await flush();
   assert.equal(c.panel.sent.filter((m) => m.type === "permission").length, 2);

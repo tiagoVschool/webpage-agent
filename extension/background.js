@@ -8,10 +8,13 @@ const SETTLE_CAP_MS = 10000;
 const QUIET_MS = 300;
 const HIDDEN_QUIET_MS = 1100; // Chrome runs a hidden tab's timers about once a second
 const HIGHLIGHT_MS = 600;
-const FORBIDDEN_MSG = "This is an account or settings page; the agent may not act here. "
-  + "Use go_back, or wait_for_user if the user needs to do something here.";
+const VISIBILITY_PROBE_MS = 2000; // a page that can't say whether it is hidden counts as visible
+// Python passes an error ending with this on as is, instead of advising read_page (which would act here).
+const LEAVE_ADVICE = "Use go_back, or wait_for_user if the user needs to do something here.";
+const FORBIDDEN_MSG = "This is an account or settings page; the agent may not act here. " + LEAVE_ADVICE;
 const FORBIDDEN_TARGET_MSG = "that address is an account or settings page; the agent may not open it";
 const NO_ANSWER_MSG = "the page did not respond";
+const LATE_ACTION_MSG = "the page did not respond; the action may still have happened";
 const HIDDEN_TIP = "Tip: keep the agent's tab visible while it works — Chrome slows down background tabs.";
 
 // Python snake_case fields -> positional page_tools arguments (element ids are element_id, never the request id).
@@ -196,11 +199,12 @@ const fail = (error, error_kind = "action") => ({ ok: false, error_kind, error }
 
 class PageTimeout extends Error {}
 
+const scriptLimit = (ms) => Math.max(0, Math.min(settings.pageTimeoutMs, ms));
+
 // executeScript can hang (a frozen or busy page): give up after ms, or settings.pageTimeoutMs.
 function runScript(injection, ms) {
   let timer;
-  const limit = Math.max(0, Math.min(settings.pageTimeoutMs, ms));
-  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new PageTimeout()), limit); });
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new PageTimeout()), scriptLimit(ms)); });
   return Promise.race([chrome.scripting.executeScript(injection), timeout]).finally(() => clearTimeout(timer));
 }
 
@@ -215,10 +219,16 @@ async function ensureInjected(tabId, ms) {
   }
 }
 
+// `until` is when this worker stops waiting (the page shares the machine's clock). A script that only gets
+// to run after that, e.g. on a page that was frozen, does nothing: the agent was already told it failed.
 function callPage(tabId, name, args, ms) {
+  const until = Date.now() + scriptLimit(ms);
   return runScript({
-    target: { tabId }, world: "ISOLATED", args: [name, args],
-    func: (n, a) => (typeof window.__agent?.snapshot === "function" ? window.__agent[n](...a) : { __missing: true }),
+    target: { tabId }, world: "ISOLATED", args: [name, args, until],
+    func: (n, a, u) => {
+      if (Date.now() > u) return { __late: true };
+      return typeof window.__agent?.snapshot === "function" ? window.__agent[n](...a) : { __missing: true };
+    },
   }, ms).then(([r]) => r.result);
 }
 
@@ -319,6 +329,7 @@ export async function runCommand(msg) {
   };
   adopted = false;
   pendingAdopt = null;
+  let actionSent = false; // the action's script was sent: a timeout after this may not mean it never ran
   try {
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
     const isAction = !READ_ONLY.has(name);
@@ -328,15 +339,20 @@ export async function runCommand(msg) {
     const origin = originOf(tab.url);
     const refused = refuse(tab);
     if (refused) return await withUrl(refused);
-    // Only go_back/go_to get here on a forbidden page: no permission is asked for such a page.
-    const forbiddenHere = isForbiddenUrl(tab.url);
-    if (!forbiddenHere && (!runApprovedOrigins.has(origin) || !(await isGranted(origin)))) {
-      if (!alive()) return null;
+    // go_back and go_to leave a page without reading or changing it, so they need no access to it: on an
+    // account page (only they get here) or a site not allowed in this run, they run without touching it.
+    let untouched = isForbiddenUrl(tab.url);
+    const approved = untouched || (runApprovedOrigins.has(origin) && (await isGranted(origin)));
+    if (!alive()) return null;
+    if (!approved && leaves) untouched = true;
+    else if (!approved) {
       const answer = await askPermission(origin);
       if (!alive()) return null;
-      if (answer === "timeout") return await withUrl(fail("permission not granted in time for " + origin));
+      if (answer === "timeout") {
+        return await withUrl(fail(`permission not granted in time for ${origin}. ${LEAVE_ADVICE}`));
+      }
       if (!answer || !(await isGranted(origin))) {
-        return await withUrl(fail("permission denied for " + origin));
+        return await withUrl(fail(`permission denied for ${origin}. ${LEAVE_ADVICE}`));
       }
       if (!alive()) return null;
       runApprovedOrigins.add(origin);
@@ -351,8 +367,8 @@ export async function runCommand(msg) {
     if (tabGone || agentTabId !== tabId) return reply(fail("the tab is gone", "tab_gone"));
 
     // A hidden tab runs slowly: give it longer to settle, and tell the user once per run.
-    const touchesPage = !!PAGE_ARGS[name] || (name === "go_back" && !forbiddenHere);
-    const hidden = tab.active === false || (touchesPage && await pageHidden(tabId, left()));
+    const touchesPage = !!PAGE_ARGS[name] || (name === "go_back" && !untouched);
+    const hidden = tab.active === false || (touchesPage && await pageHidden(tabId, Math.min(left(), VISIBILITY_PROBE_MS)));
     if (!alive()) return null;
     if (hidden && !hiddenTipSent) { hiddenTipSent = true; toPanel({ type: "narrate", text: HIDDEN_TIP }); }
     const quietMs = hidden ? HIDDEN_QUIET_MS : QUIET_MS;
@@ -365,7 +381,7 @@ export async function runCommand(msg) {
     let result;
     if (name === "go_back") {
       acting = true;
-      await goBack(tabId, alive, !forbiddenHere, left());
+      await goBack(tabId, alive, !untouched, left());
     } else if (name === "go_to") {
       if (!startDecision(msg.url).ok) return await withUrl(fail("that address can't be opened"));
       if (isForbiddenUrl(msg.url)) return await withUrl(fail(FORBIDDEN_TARGET_MSG));
@@ -386,9 +402,10 @@ export async function runCommand(msg) {
       if (bad) return await withUrl(bad);
       if (left() <= 0) return await withUrl(fail(NO_ANSWER_MSG, "page")); // out of time: don't start the action
       acting = true; // stays on through the settle, so a tab opened late is still the action's
+      actionSent = isAction;
       result = await callPage(tabId, name, PAGE_ARGS[name](msg), left());
       if (!alive()) return null;
-      if (result && result.__missing) return await withUrl(fail("the browser action failed", "page"));
+      if (result && (result.__missing || result.__late)) return await withUrl(fail("the browser action failed", "page"));
       if (isAction && (typeof result !== "object" || result === null)) {
         return await withUrl(fail("the browser action failed", "page"));
       }
@@ -416,7 +433,7 @@ export async function runCommand(msg) {
   } catch (e) {
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
-    if (e instanceof PageTimeout) return await withUrl(fail(NO_ANSWER_MSG, "page"));
+    if (e instanceof PageTimeout) return await withUrl(fail(actionSent ? LATE_ACTION_MSG : NO_ANSWER_MSG, "page"));
     return await withUrl(fail("the browser action failed", "page"));
   } finally {
     if (alive()) { acting = false; busy = false; }
