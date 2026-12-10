@@ -176,7 +176,7 @@ test("a denied permission replies with an action error", async () => {
   assert.equal(r.ok, false);
   assert.equal(r.error_kind, "action");
   // Ends with the advice Python passes on as is, so the model leaves instead of reading the page again.
-  assert.equal(r.error, "permission denied for https://shop.test. "
+  assert.equal(r.error, "the tab is on https://shop.test, which the user didn't allow in this run, so the agent can't read or act there. "
     + "Use go_back, or wait_for_user if the user needs to do something here.");
 });
 
@@ -198,6 +198,41 @@ test("go_back and go_to leave a site not allowed in this run without asking or t
   await flush();
   assert.deepEqual(c.panel.sent.at(-1), { type: "permission", origin: "https://news.test" });
   assert.equal(c.scripts.length, 0);
+});
+
+const NEWS_DENIED = "the tab is on https://news.test, which the user didn't allow in this run, so the agent "
+  + "can't read or act there. Use go_back, or wait_for_user if the user needs to do something here.";
+
+test("a site denied in this run is not asked about again until the next run", async () => {
+  const c = await started({ granted: ["https://shop.test", "https://news.test"] }); // Chrome allowed both before
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 10 });
+  await flush();
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://news.test", granted: false });
+  await flush();
+  assert.equal(lastReply(c).error, NEWS_DENIED);
+  sendHost(c, { type: "snapshot", id: 2, max_chars: 10 }); // no second prompt: the answer stands
+  await flush();
+  assert.deepEqual([lastReply(c).id, lastReply(c).ok, lastReply(c).error], [2, false, NEWS_DENIED]);
+  assert.equal(c.panel.sent.filter((m) => m.type === "permission").length, 1);
+  assert.equal(c.scripts.length, 0);
+  c.panel.onMessage.fire({ type: "start", goal: "again", tabId: 1, url: "https://shop.test/cart" });
+  await flush();
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "snapshot", id: 3, max_chars: 10 }); // a new run asks again
+  await flush();
+  assert.equal(c.panel.sent.filter((m) => m.type === "permission").length, 2);
+});
+
+test("after an action lands on a site not allowed in this run, nothing is injected there", async () => {
+  const c = await started({
+    granted: ["https://shop.test", "https://news.test"],
+    onPageCall: (cc, inj) => { if (inj.args[0] === "click") { cc.tabs_[1].url = "https://news.test/a"; cc.injected = false; } },
+  });
+  const r = await c.mod.runCommand({ type: "click", id: 1, element_id: 3 });
+  assert.deepEqual([r.ok, r.url], [true, "https://news.test/a"]);
+  const afterClick = c.scripts.slice(c.scripts.findIndex((s) => s.args && s.args[0] === "click") + 1);
+  assert.deepEqual(afterClick, []);
 });
 
 // A busy page (or one with a beforeunload handler) can hold the tab for a moment after goBack/update:
@@ -510,7 +545,7 @@ test("the permission wait times out", async () => {
   await new Promise((r) => setTimeout(r, 150));
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "permission not granted in time for https://shop.test. "
+  assert.equal(r.error, "the user didn't answer in time about https://shop.test, so the agent can't read or act there. "
     + "Use go_back, or wait_for_user if the user needs to do something here.");
   assert.equal(c.mod.settings.permissionTimeoutMs, 50);
   c.mod.settings.permissionTimeoutMs = 25000;
@@ -1026,7 +1061,7 @@ test("F7: Allow is re-checked with Chrome before the site is approved", async ()
   await flush();
   c.panel.onMessage.fire({ type: "permission_result", origin: "https://other.test", granted: true }); // Chrome disagrees
   await flush();
-  assert.equal(lastReply(c).error, "permission denied for https://other.test. "
+  assert.equal(lastReply(c).error, "the tab is on https://other.test, which the user didn't allow in this run, so the agent can't read or act there. "
     + "Use go_back, or wait_for_user if the user needs to do something here.");
   sendHost(c, { type: "snapshot", id: 2, max_chars: 1 });
   await flush();

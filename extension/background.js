@@ -17,6 +17,9 @@ const FORBIDDEN_MSG = "This is an account or settings page; the agent may not ac
 const FORBIDDEN_TARGET_MSG = "that address is an account or settings page; the agent may not open it";
 const NO_ANSWER_MSG = "the page did not respond";
 const LATE_ACTION_MSG = "the page did not respond; the action may still have happened";
+// Says where the tab is: after a click took it to a new site, the agent may think the click was blocked.
+const deniedMessage = (origin) => `the tab is on ${origin}, which the user didn't allow in this run, `
+  + `so the agent can't read or act there. ${LEAVE_ADVICE}`;
 const HIDDEN_TIP = "Tip: keep the agent's tab visible while it works — Chrome slows down background tabs.";
 
 // Python snake_case fields -> positional page_tools arguments (element ids are element_id, never the request id).
@@ -41,6 +44,7 @@ let startTabId = null;
 let ownedTabs = new Set();
 let keptTabs = new Set(); // tabs with autoDiscardable turned off for this run
 let runApprovedOrigins = new Set(); // origins the user allowed in this run (Chrome keeps grants forever)
+let runDeniedOrigins = new Set(); // origins the user turned down in this run: not asked about again
 let hiddenTipSent = false;
 let acting = false;
 let pendingAdopt = null;
@@ -117,6 +121,7 @@ function startRun({ goal, tabId, url }, port) {
   startTabId = tabId;
   ownedTabs = new Set([tabId]);
   runApprovedOrigins = new Set([originOf(url)]);
+  runDeniedOrigins = new Set();
   hiddenTipSent = false;
   tabGone = false;
   acting = false;
@@ -365,13 +370,18 @@ export async function runCommand(msg) {
     const leavingUnapproved = !approved && leaves;
     if (leavingUnapproved) untouched = true;
     else if (!approved) {
+      // The user's No stands for the rest of the run: the agent is told at once, with no second prompt.
+      if (runDeniedOrigins.has(origin)) return await withUrl(fail(deniedMessage(origin)));
       const answer = await askPermission(origin);
       if (!alive()) return null;
       if (answer === "timeout") {
-        return await withUrl(fail(`permission not granted in time for ${origin}. ${LEAVE_ADVICE}`));
+        return await withUrl(fail(`the user didn't answer in time about ${origin}, `
+          + `so the agent can't read or act there. ${LEAVE_ADVICE}`));
       }
       if (!answer || !(await isGranted(origin))) {
-        return await withUrl(fail(`permission denied for ${origin}. ${LEAVE_ADVICE}`));
+        // Only a No is remembered (Deny, or Chrome's own dialog declined); an Allow Chrome disagrees with is asked again.
+        if (answer === false) runDeniedOrigins.add(origin);
+        return await withUrl(fail(deniedMessage(origin)));
       }
       if (!alive()) return null;
       runApprovedOrigins.add(origin);
@@ -446,7 +456,13 @@ export async function runCommand(msg) {
       await settleAll();
       if (!alive()) return null;
       if (PAGE_ARGS[name] && left() > 0) {
-        try { await ensureInjected(agentTabId, left()); } catch { /* next command re-injects */ }
+        // Only where the agent may work: a site not allowed in this run, or an account page, is left alone.
+        let now;
+        try { now = await chrome.tabs.get(agentTabId); } catch { /* gone: the next command says so */ }
+        if (!alive()) return null;
+        if (now && runApprovedOrigins.has(originOf(now.url)) && !isForbiddenUrl(now.url)) {
+          try { await ensureInjected(agentTabId, left()); } catch { /* next command re-injects */ }
+        }
       }
     }
     if (!alive()) return null;
