@@ -10,6 +10,7 @@ const HIDDEN_QUIET_MS = 1100; // Chrome runs a hidden tab's timers about once a 
 const HIGHLIGHT_MS = 600;
 const VISIBILITY_PROBE_MS = 2000; // a page that can't say whether it is hidden counts as visible
 const MIN_ACTION_MS = 1000; // an action needs at least this much of the budget left to start
+const NAV_START_MS = 3000; // how long a busy page may hold the tab before a back/go-to navigation shows
 // Python passes an error ending with this on as is, instead of advising read_page (which would act here).
 const LEAVE_ADVICE = "Use go_back, or wait_for_user if the user needs to do something here.";
 const FORBIDDEN_MSG = "This is an account or settings page; the agent may not act here. " + LEAVE_ADVICE;
@@ -258,9 +259,23 @@ async function settle(tabId, quietMs, deadline) {
   }
 }
 
+// After tabs.goBack or tabs.update, a busy page (or one with a beforeunload handler) can hold the tab for a
+// moment: it keeps its old address and reports itself loaded, so a settle would end on the old page. Wait,
+// up to NAV_START_MS, until the tab shows the navigation: a new address, a pending one, or loading.
+async function navigationStarted(tabId, oldUrl, ms) {
+  const end = Date.now() + Math.max(0, Math.min(NAV_START_MS, ms));
+  while (Date.now() < end) {
+    let t;
+    try { t = await chrome.tabs.get(tabId); } catch { return; }
+    if (t.url !== oldUrl || t.pendingUrl || t.status === "loading") return;
+    await sleep(50);
+  }
+}
+
 // touchPage false: the page is one the agent may not act on, so no script runs there; Chrome decides.
 async function goBack(tabId, alive, touchPage, ms) {
   const tab = await chrome.tabs.get(tabId);
+  const oldUrl = tab.url; // read now: the navigation below may change it
   if (!alive()) return;
   let canGoBack = null;
   if (touchPage) {
@@ -270,7 +285,8 @@ async function goBack(tabId, alive, touchPage, ms) {
     }, ms);
     if (!alive()) return;
   } else {
-    try { await chrome.tabs.goBack(tabId); return; } catch { canGoBack = false; } // rejects with no history
+    try { await chrome.tabs.goBack(tabId); } catch { canGoBack = false; } // rejects with no history
+    if (canGoBack === null) return await navigationStarted(tabId, oldUrl, ms);
     if (!alive()) return;
   }
   // Only leave a tab the agent adopted this run, and only for an opener it already controlled.
@@ -284,6 +300,7 @@ async function goBack(tabId, alive, touchPage, ms) {
   const target = goBackTarget({ canGoBack, openerTabId, openerExists });
   if (target === "history") {
     await chrome.tabs.goBack(tabId);
+    await navigationStarted(tabId, oldUrl, ms);
   } else if (target === "opener") {
     agentTabId = openerTabId; // switch first so the removal is not seen as the agent tab vanishing
     ownedTabs.delete(tabId);
@@ -388,7 +405,9 @@ export async function runCommand(msg) {
       if (!startDecision(msg.url).ok) return await withUrl(fail("that address can't be opened"));
       if (isForbiddenUrl(msg.url)) return await withUrl(fail(FORBIDDEN_TARGET_MSG));
       acting = true;
+      const oldUrl = tab.url;
       await chrome.tabs.update(tabId, { url: msg.url });
+      await navigationStarted(tabId, oldUrl, left());
     } else if (PAGE_ARGS[name]) {
       await ensureInjected(tabId, left());
       if (!alive()) return null;

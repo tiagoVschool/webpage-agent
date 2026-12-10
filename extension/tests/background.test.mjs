@@ -200,6 +200,50 @@ test("go_back and go_to leave a site not allowed in this run without asking or t
   assert.equal(c.scripts.length, 0);
 });
 
+// A busy page (or one with a beforeunload handler) can hold the tab for a moment after goBack/update:
+// the tab keeps its old address and reports itself loaded until the new navigation starts.
+function slowToLeave(c, toUrl, ms = 800) {
+  return (id) => setTimeout(() => {
+    c.tabs_[id].url = toUrl;
+    c.chrome.tabs.onUpdated.fire(id, { url: toUrl });
+  }, ms);
+}
+
+test("go_back off a site not allowed in this run waits for a page slow to let the tab leave", async (t) => {
+  const c = await started();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const leave = slowToLeave(c, "https://shop.test/cart");
+  c.chrome.tabs.goBack = async (id) => { c.wentBack = id; leave(id); };
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "go_back", id: 1 });
+  await advance(t, 2500);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.url], [1, true, "https://shop.test/cart"]);
+});
+
+test("go_back on an allowed site waits for a page slow to let the tab leave", async (t) => {
+  const c = await started({ canGoBack: true });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const leave = slowToLeave(c, "https://shop.test/cart");
+  c.chrome.tabs.goBack = async (id) => { c.wentBack = id; leave(id); };
+  c.tabs_[1].url = "https://shop.test/item";
+  sendHost(c, { type: "go_back", id: 2 });
+  await advance(t, 2500);
+  assert.deepEqual([lastReply(c).id, lastReply(c).url], [2, "https://shop.test/cart"]);
+});
+
+test("go_to waits for a page slow to let the tab leave", async (t) => {
+  const c = await started();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const leave = slowToLeave(c, "https://shop.test/");
+  const update = c.chrome.tabs.update;
+  c.chrome.tabs.update = async (id, props) => (props.url ? (leave(id), c.tabs_[id]) : update(id, props));
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "go_to", id: 3, url: "https://shop.test/" });
+  await advance(t, 2500);
+  assert.deepEqual([lastReply(c).id, lastReply(c).url], [3, "https://shop.test/"]);
+});
+
 test("go_back that stays on a site not allowed in this run says so instead of ok", async () => {
   const c = await started();
   c.chrome.tabs.goBack = async (id) => { c.wentBack = id; c.tabs_[id].url = "https://news.test/front"; };
