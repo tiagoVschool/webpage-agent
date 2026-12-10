@@ -73,6 +73,46 @@ def _first_element(snap: str) -> str:
     return next(line for line in snap.splitlines() if line.startswith("[1] "))
 
 
+_LONG_PAGE = "<h1>Long</h1>" + "".join(f'<p><a href="#{i}">Item {i}</a></p>' for i in range(400))
+
+
+@pytest.mark.parametrize("layer", [
+    '<ul role="menu"><li><button role="menuitem">Add to playlist</button></li></ul>',
+    '<div role="dialog"><button role="menuitem">Add to playlist</button></div>',
+    '<dialog open><button role="menuitem">Add to playlist</button></dialog>',
+])
+def test_open_menu_at_the_end_of_a_long_page_is_listed_first(browser, demo_url, layer):
+    # Sites like Spotify add an opened menu as the last element of the page, past the size cap.
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote(_LONG_PAGE + layer))
+    snap = browser.snapshot(max_chars=2000)
+    assert _first_element(snap) == '[1] menuitem "Add to playlist"'
+    assert snap.count("Add to playlist") == 1
+    assert 'link "Item 0"' in snap
+    assert snap.index("Open menu or dialog") < snap.index("Add to playlist") < snap.index("Rest of the page")
+
+
+def test_menu_inside_a_dialog_is_listed_once(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote(
+        _LONG_PAGE + '<div role="dialog"><p>Pick one</p><ul role="menu"><li role="menuitem">Add to playlist</li></ul></div>'))
+    snap = browser.snapshot(max_chars=2000)
+    assert snap.count("Add to playlist") == 1 and snap.count("Open menu or dialog") == 1
+    assert snap.index("Pick one") < snap.index("Add to playlist") < snap.index("Rest of the page")
+
+
+def test_closed_menu_is_not_listed_first(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to("data:text/html," + quote(
+        '<ul role="menu" style="display:none"><li><button role="menuitem">Hidden</button></li></ul>'
+        '<ul role="menu" aria-hidden="true"><li><button role="menuitem">Also hidden</button></li></ul>'
+        "<button>Go</button>"))
+    snap = browser.snapshot()
+    body = snap.split("\n\n", 1)[1]  # past the URL line, which holds the page source
+    assert "menuitem" not in body and "Open menu or dialog" not in body and "Rest of the page" not in body
+    assert _first_element(snap) == '[1] button "Go"'
+
+
 def test_scroll_moves_an_inner_scroller_when_the_window_cannot(browser, demo_url):
     browser.start(f"{demo_url}/index.html")
     links = "".join(f'<p><a href="#{i}">Item {i}</a></p>' for i in range(200))

@@ -9,6 +9,7 @@
   const ROLE_ATTRS = new Set(["button", "link", "checkbox", "radio", "tab", "menuitem", "switch", "textbox", "searchbox", "combobox", "option", "slider", "spinbutton"]);
   const MORE = "… (more below — use scroll down)";
   const MORE_ABOVE = "… (more above — use scroll up)";
+  const LAYER_SEL = '[role="menu"],[role="dialog"],[role="alertdialog"],dialog[open]';
   // Card part of the Python sensitive-field regex (guards._SENSITIVE_RE).
   const CARD_RE = /card ?number|credit ?card|cc-?num|expir|\bcvv\b|\bcvc\b|\bcsc\b|security code/i;
   const PAY_FRAME_RE = /stripe|braintree|adyen|paypal|card|payment/i;
@@ -119,7 +120,16 @@
     return role + " " + s;
   }
 
+  // Open menus and dialogs, outermost only. Sites often add them as the last element of the page,
+  // past the snapshot's size cap, so collect() lists them first.
+  function openLayers() {
+    return Array.from(document.querySelectorAll(LAYER_SEL)).filter(
+      (el) => visible(el) && !(el.parentElement && el.parentElement.closest(LAYER_SEL))
+    );
+  }
+
   // Walk the DOM in order, producing items: {kind: "el"|"heading"|"text", el, text, level}.
+  // Open menus and dialogs come first, then the rest of the page without them.
   // Anything entirely above the viewport top is dropped, so a snapshot starts at the scroll position;
   // `above` records whether anything was dropped that way, `scrolled` whether the window or any box
   // inside the page is scrolled down (rects are viewport-relative, so inner scrolling counts too).
@@ -127,6 +137,7 @@
     const items = [];
     let above = false;
     let scrolled = window.scrollY > 0;
+    let skip = new Set();
     let buf = [];
     let bufBottom = -Infinity;
     const flush = () => {
@@ -148,7 +159,7 @@
       }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       const el = node;
-      if (SKIP_TAGS.has(el.tagName.toUpperCase()) || el.getAttribute("aria-hidden") === "true") return;
+      if (skip.has(el) || SKIP_TAGS.has(el.tagName.toUpperCase()) || el.getAttribute("aria-hidden") === "true") return;
       const cs = getComputedStyle(el);
       if (cs.display === "none" || cs.visibility === "hidden") return;
       if (el.tagName === "BR") return flush();
@@ -178,6 +189,16 @@
       for (const child of el.childNodes) walk(child);
       if (!inline) flush();
     };
+    const layers = openLayers();
+    for (const layer of layers) {
+      walk(layer);
+      flush();
+    }
+    if (items.length) {
+      items.unshift({ kind: "text", text: "--- Open menu or dialog ---" });
+      items.push({ kind: "text", text: "--- Rest of the page ---" });
+    }
+    skip = new Set(layers);
     if (document.body) walk(document.body);
     return { items, above, scrolled };
   }
