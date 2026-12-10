@@ -98,7 +98,7 @@ A **checkout page** is one whose URL, title or main heading mentions checkout, c
 
 A **purchase step** is any of:
 
-1. clicking, typing into or choosing from an element whose name, visible text, label, value or title has purchase words: place (your) order, order now, pay (now), buy now, purchase now, submit / confirm / complete / finish (your) order / purchase / payment / checkout, confirm and pay, checkout and pay, make (a) payment;
+1. clicking, typing into or choosing from an element whose name, visible text, label, value or title has purchase words: place (your) order, order now, pay now, buy now, purchase now, submit / confirm / complete / finish (your) order / purchase / payment / checkout, confirm and pay, checkout and pay, make (a) payment; or "pay" on a short label of five words or fewer (so a headline like "friends to pay tribute" doesn't count);
 2. submitting a form on a checkout page: clicking a submit button, or typing with Enter (search boxes and search buttons on localhost / 127.0.0.1 are exempt);
 3. clicking an element with no readable name on a checkout page;
 4. on sites other than localhost / 127.0.0.1, on a checkout page: clicking a button, or a link that goes nowhere (`#`, empty or `javascript:`), whose name or text has buy, purchase, order, submit, confirm, complete, finish or pay; or choosing any dropdown option.

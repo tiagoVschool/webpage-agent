@@ -6,11 +6,15 @@ from urllib.parse import unquote, urldefrag, urlsplit
 from webpage_agent.config import DEMO_HOSTS
 
 _PURCHASE_RE = re.compile(
-    r"\b(place (your )?order|order now|pay( now)?|buy now"
+    r"\b(place (your )?order|order now|pay now|buy now"
     r"|(submit|confirm|complete|finish) (your )?(order|purchase|payment|checkout)"
     r"|confirm and pay|checkout and pay|purchase now|make (a )?payment)\b",
     re.I,
 )
+# A bare "pay" counts only on a short label ("Pay $7.98", "Agree and pay"). In a longer one, such as
+# a headline ("friends to pay tribute to ..."), it is prose. Checkout pages have their own checks.
+_PAY_RE = re.compile(r"\bpay\b", re.I)
+_SHORT_LABEL_WORDS = 5
 _CHECKOUT_RE = re.compile(r"checkout|check-out|payment|review (your )?order|place (your )?order", re.I)
 # Words on a button that, on a real site's checkout page, may well complete the purchase.
 _FINAL_BUTTON_RE = re.compile(r"\b(buy|purchase|order|submit|confirm|complete|finish|pay)\b", re.I)
@@ -48,8 +52,14 @@ def looks_like_checkout(page: dict) -> bool:
     return any(_CHECKOUT_RE.search(_s(page, k)) for k in ("url", "title", "heading"))
 
 
+def _is_purchase_text(text: str) -> bool:
+    if _PURCHASE_RE.search(text):
+        return True
+    return bool(_PAY_RE.search(text)) and len(text.split()) <= _SHORT_LABEL_WORDS
+
+
 def matches_purchase_words(element: dict) -> bool:
-    return any(_PURCHASE_RE.search(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
+    return any(_is_purchase_text(_s(element, k)) for k in ("name", "text", "label", "value", "title"))
 
 
 _URL_JUNK_RE = re.compile(r"[\x00-\x20\x7f]")  # the browser ignores these inside a URL
