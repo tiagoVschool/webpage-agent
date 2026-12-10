@@ -45,6 +45,7 @@ let ownedTabs = new Set();
 let keptTabs = new Set(); // tabs with autoDiscardable turned off for this run
 let runApprovedOrigins = new Set(); // origins the user allowed in this run (Chrome keeps grants forever)
 let runDeniedOrigins = new Set(); // origins the user turned down in this run: not asked about again
+let lastUsedUrl = new Map(); // tabId -> the last page the agent used there in this run (where go_back returns)
 let hiddenTipSent = false;
 let acting = false;
 let pendingAdopt = null;
@@ -122,6 +123,7 @@ function startRun({ goal, tabId, url }, port) {
   ownedTabs = new Set([tabId]);
   runApprovedOrigins = new Set([originOf(url)]);
   runDeniedOrigins = new Set();
+  lastUsedUrl = new Map([[tabId, url]]);
   hiddenTipSent = false;
   tabGone = false;
   acting = false;
@@ -258,40 +260,57 @@ async function settle(tabId, quietMs, deadline) {
   lastTabEvent = start;
   while (Date.now() < end) {
     await sleep(50);
-    let status;
-    try { status = (await chrome.tabs.get(tabId)).status; } catch { return; }
-    if (settleDone({ status, msSinceLastEvent: Date.now() - lastTabEvent, quietMs })) return;
+    let t;
+    try { t = await chrome.tabs.get(tabId); } catch { return; }
+    const pending = !!t.pendingUrl; // a navigation that has not committed yet: the old page is still shown
+    if (settleDone({ status: t.status, msSinceLastEvent: Date.now() - lastTabEvent, quietMs, pending })) return;
   }
 }
 
 // After tabs.goBack or tabs.update, a busy page (or one with a beforeunload handler) can hold the tab for a
 // moment: it keeps its old address and reports itself loaded, so a settle would end on the old page. Wait,
 // up to NAV_START_MS, until the tab shows the navigation: a new address, a pending one, or loading.
-async function navigationStarted(tabId, oldUrl, ms) {
+// The parts of a tab that show a navigation, copied (a later read must not see the same object change).
+const tabState = (t) => ({ url: t.url, pendingUrl: t.pendingUrl, status: t.status });
+
+async function navigationStarted(tabId, before, ms) {
   const end = Date.now() + Math.max(0, Math.min(NAV_START_MS, ms));
   while (Date.now() < end) {
     let t;
     try { t = await chrome.tabs.get(tabId); } catch { return; }
-    if (t.url !== oldUrl || t.pendingUrl || t.status === "loading") return;
+    // Compared with before the call: an ad frame can leave a tab "loading" all along.
+    if (t.url !== before.url || (t.pendingUrl && t.pendingUrl !== before.pendingUrl)
+        || (before.status !== "loading" && t.status === "loading")) return;
     await sleep(50);
   }
 }
 
-// touchPage false: the page is one the agent may not act on, so no script runs there; Chrome decides.
-async function goBack(tabId, alive, touchPage, ms) {
+// Going back never uses chrome.tabs.goBack: like the browser's Back button, it skips every page that
+// navigated without a real user click (Chrome's history manipulation intervention), and the agent's
+// clicks are never real ones, so it would jump past the page the agent came from.
+// - On a page the agent may use: the page's own history.back(), which Chrome doesn't skip.
+// - On a page it may not touch (a site not allowed in this run, an account page): the last page the agent
+//   used in this tab, by address. Only with none recorded does Chrome decide, e.g. an adopted tab with no
+//   history goes back to its opener.
+async function goBack(tabId, alive, touchPage, left) {
   const tab = await chrome.tabs.get(tabId);
-  const oldUrl = tab.url; // read now: the navigation below may change it
+  const before = tabState(tab); // read now: the navigation below changes it
   if (!alive()) return;
   let canGoBack = null;
   if (touchPage) {
     [{ result: canGoBack }] = await runScript({
       target: { tabId }, world: "ISOLATED", args: ["__canGoBack"],
       func: () => history.length > 1,
-    }, ms);
+    }, left());
     if (!alive()) return;
   } else {
+    const lastUsed = lastUsedUrl.get(tabId);
+    if (lastUsed && lastUsed !== before.url) {
+      await chrome.tabs.update(tabId, { url: lastUsed });
+      return await navigationStarted(tabId, before, left());
+    }
     try { await chrome.tabs.goBack(tabId); } catch { canGoBack = false; } // rejects with no history
-    if (canGoBack === null) return await navigationStarted(tabId, oldUrl, ms);
+    if (canGoBack === null) return await navigationStarted(tabId, before, left());
     if (!alive()) return;
   }
   // Only leave a tab the agent adopted this run, and only for an opener it already controlled.
@@ -304,8 +323,11 @@ async function goBack(tabId, alive, touchPage, ms) {
   }
   const target = goBackTarget({ canGoBack, openerTabId, openerExists });
   if (target === "history") {
-    await chrome.tabs.goBack(tabId);
-    await navigationStarted(tabId, oldUrl, ms);
+    await runScript({
+      target: { tabId }, world: "ISOLATED", args: ["__historyBack"],
+      func: () => { history.back(); },
+    }, left());
+    await navigationStarted(tabId, before, left());
   } else if (target === "opener") {
     agentTabId = openerTabId; // switch first so the removal is not seen as the agent tab vanishing
     ownedTabs.delete(tabId);
@@ -340,6 +362,10 @@ export async function runCommand(msg) {
   const withUrl = async (fields) => {
     let url;
     try { url = (await chrome.tabs.get(agentTabId)).url; } catch { /* tab gone */ }
+    // A page the agent just used successfully is where go_back returns from a page it may not touch.
+    if (fields.ok === true && url && runApprovedOrigins.has(originOf(url)) && !isForbiddenUrl(url)) {
+      lastUsedUrl.set(agentTabId, url);
+    }
     return reply({ ...fields, ...(url === undefined ? {} : { url }) });
   };
   // go_back and go_to leave the page without touching it, so they may leave an account/settings page.
@@ -367,8 +393,7 @@ export async function runCommand(msg) {
     let untouched = isForbiddenUrl(tab.url);
     const approved = untouched || (runApprovedOrigins.has(origin) && (await isGranted(origin)));
     if (!alive()) return null;
-    const leavingUnapproved = !approved && leaves;
-    if (leavingUnapproved) untouched = true;
+    if (!approved && leaves) untouched = true;
     else if (!approved) {
       // The user's No stands for the rest of the run: the agent is told at once, with no second prompt.
       if (runDeniedOrigins.has(origin)) return await withUrl(fail(deniedMessage(origin)));
@@ -410,14 +435,14 @@ export async function runCommand(msg) {
     let result;
     if (name === "go_back") {
       acting = true;
-      await goBack(tabId, alive, !untouched, left());
+      await goBack(tabId, alive, !untouched, left);
     } else if (name === "go_to") {
       if (!startDecision(msg.url).ok) return await withUrl(fail("that address can't be opened"));
       if (isForbiddenUrl(msg.url)) return await withUrl(fail(FORBIDDEN_TARGET_MSG));
       acting = true;
-      const oldUrl = tab.url;
+      const before = tabState(tab);
       await chrome.tabs.update(tabId, { url: msg.url });
-      await navigationStarted(tabId, oldUrl, left());
+      await navigationStarted(tabId, before, left());
     } else if (PAGE_ARGS[name]) {
       await ensureInjected(tabId, left());
       if (!alive()) return null;
@@ -467,17 +492,6 @@ export async function runCommand(msg) {
     }
     if (!alive()) return null;
     if (tabGone) return reply(fail("the tab is gone", "tab_gone"));
-    if (name === "go_back" && leavingUnapproved) {
-      // Back within a site the user didn't allow (e.g. an app's own history): say so, so the agent goes
-      // back further instead of reading the page, which would ask the user about that site again.
-      let now;
-      try { now = await chrome.tabs.get(agentTabId); } catch { /* gone: the next command says so */ }
-      if (!alive()) return null;
-      if (now && originOf(now.url) === origin && !runApprovedOrigins.has(origin)) {
-        return await withUrl(fail(`still on ${origin}, which isn't allowed in this run; `
-          + `go_to can open the starting site. ${LEAVE_ADVICE}`));
-      }
-    }
     return await withUrl(isAction && result === undefined ? { ok: true } : { ok: true, result });
   } catch (e) {
     if (!alive()) return null;
@@ -501,6 +515,7 @@ function onTabCreated(tab) {
 function onTabRemoved(tabId) {
   ownedTabs.delete(tabId);
   keptTabs.delete(tabId);
+  lastUsedUrl.delete(tabId);
   if (tabId === agentTabId) tabGone = true;
 }
 
