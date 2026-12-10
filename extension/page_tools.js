@@ -392,18 +392,48 @@
     return (centred || any || {}).el || null;
   }
 
+  // What a mouse wheel at the viewport centre would move: the innermost box there that can still scroll
+  // that way. elementFromPoint respects stacking, so a drawer drawn over the page wins over the page.
+  function scrollerAtCentre(sign) {
+    let el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (canScroll(el, sign)) return el;
+    }
+    return null;
+  }
+
+  // The largest box that can scroll inside the open menu or dialog on top (the last one), if any.
+  function layerScroller(sign) {
+    const layers = openLayers();
+    for (let i = layers.length - 1; i >= 0; i--) {
+      let best = null;
+      for (const el of [layers[i], ...layers[i].querySelectorAll("*")]) {
+        if (!canScroll(el, sign)) continue;
+        const r = el.getBoundingClientRect();
+        if (!best || r.width * r.height > best.area) best = { el, area: r.width * r.height };
+      }
+      if (best) return best.el;
+    }
+    return null;
+  }
+
+  function scrollBox(box, sign) {
+    if (!box) return false;
+    const top = box.scrollTop;
+    box.scrollBy({ top: Math.round(box.clientHeight * 0.8) * sign, left: 0, behavior: "instant" });
+    return box.scrollTop !== top;
+  }
+
+  // An open menu or dialog first (it is what the page shows on top), then the window, then the box a
+  // mouse wheel at the centre would move, then the largest box.
   function scroll(direction) {
     if (direction !== "up" && direction !== "down") return { ok: false, error: "direction must be 'up' or 'down'" };
     const sign = direction === "down" ? 1 : -1;
+    if (scrollBox(layerScroller(sign), sign)) return { ok: true };
     const before = window.scrollY;
     window.scrollBy({ top: Math.round(window.innerHeight * 0.8) * sign, left: 0, behavior: "instant" });
     if (window.scrollY !== before) return { ok: true };
-    const box = innerScroller(sign);
-    if (box) {
-      const top = box.scrollTop;
-      box.scrollBy({ top: Math.round(box.clientHeight * 0.8) * sign, left: 0, behavior: "instant" });
-      if (box.scrollTop !== top) return { ok: true };
-    }
+    if (scrollBox(scrollerAtCentre(sign) || innerScroller(sign), sign)) return { ok: true };
     return { ok: false, error: "nothing to scroll" };
   }
 
