@@ -211,6 +211,33 @@ def test_playwright_error_with_closed_browser_aborts():
         stub_executor(error=PlaywrightError("boom"), open_=False).execute("click", {"element_id": 1})
 
 
+def test_each_step_is_logged_without_typed_text_or_private_content(caplog):
+    import logging
+    field = {"tag": "input", "role": "searchbox", "type": "search", "name": "Search"}
+    ex = stub_executor(element=field, url="https://shop.test/list?user=me#top", start="https://shop.test/",
+                       io=FakeIO(answers=["Quart for Ana"]))
+    ex.browser.type_text = lambda *a: None
+    with caplog.at_level(logging.INFO, logger="webpage_agent.tools"):
+        ex.execute("read_page", {})
+        ex.execute("type_text", {"element_id": 2, "text": "oat milk 1 litre", "press_enter": True})
+        ex.execute("go_to", {"url": "https://evil.test/x?token=abc"})
+        ex.execute("scroll", {"direction": "down", "extra": 1})
+        ex.execute("ask_user", {"question": "Which size is best for Ana?", "options": ["Quart"]})
+        ex.execute("finish", {"summary": "Bought oat milk for Ana"})
+    assert [r.getMessage() for r in caplog.records] == [
+        "step 1: read_page -> ok | page https://shop.test/list",
+        "step 2: type_text element 2, 16 characters, Enter -> ok | page https://shop.test/list",
+        "step 3: go_to https://evil.test/x -> Blocked: go_to only allows pages on shop.test."
+        " | page https://shop.test/list",
+        "step 4: scroll down -> Error: invalid input for scroll. Call the tool again with all required"
+        " fields. | page https://shop.test/list",
+        "step 5: ask_user -> ok | page https://shop.test/list",
+        "step 6: finish -> finished | page https://shop.test/list",
+    ]
+    text = caplog.text
+    assert "oat milk" not in text and "Ana" not in text and "Quart" not in text and "token" not in text and "user=me" not in text
+
+
 def test_closed_page_aborts_the_run(browser, demo_url):
     ex, _ = make(browser, f"{demo_url}/index.html")
     browser._page.close()  # what the user does by closing the window

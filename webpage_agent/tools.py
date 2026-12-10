@@ -1,5 +1,6 @@
 """Claude tool definitions and the executor that applies the safety guards."""
 import inspect
+import logging
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -110,6 +111,48 @@ def _strip_www(netloc: str) -> str:
     return netloc[4:] if netloc.lower().startswith("www.") else netloc
 
 
+# ---- run log: which step ran and what came of it, never what the user typed or answered ----
+
+_log = logging.getLogger("webpage_agent.tools")
+_PRIVATE_RESULTS = {"ask_user", "wait_for_user", "finish"}  # results carry the user's words
+
+
+def _where(url: str | None) -> str:
+    """The address without its query or fragment, which can carry personal details."""
+    try:
+        p = urlsplit(url or "")
+    except ValueError:
+        return ""
+    return f"{p.scheme}://{p.netloc}{p.path}" if p.netloc else ""
+
+
+def _step_args(name: str, tool_input) -> str:
+    if not isinstance(tool_input, dict):
+        return ""
+    parts = []
+    if "element_id" in tool_input:
+        parts.append(f"element {tool_input['element_id']}")
+    if name == "type_text":
+        parts.append(f"{len(str(tool_input.get('text', '')))} characters"
+                     + (", Enter" if tool_input.get("press_enter") else ""))
+    elif name == "scroll":
+        parts.append(str(tool_input.get("direction", "")))
+    elif name == "go_to":
+        parts.append(_where(str(tool_input.get("url", ""))))
+    return ", ".join(p for p in parts if p)
+
+
+def _step_result(name: str, out: ToolOutcome) -> str:
+    if out.finished:
+        return "finished"
+    if "<page_snapshot>" in out.content:
+        return "ok, new tab" if out.content.startswith("The last action opened a new tab") else "ok"
+    if name in _PRIVATE_RESULTS:
+        return "error" if out.is_error else "ok"
+    lines = out.content.splitlines()
+    return lines[0][:160] if lines else ("error" if out.is_error else "ok")
+
+
 class ToolExecutor:
     def __init__(self, browser: Browser, io: UserIO, start_url: str, goal: str):
         self.browser = browser
@@ -124,6 +167,7 @@ class ToolExecutor:
                 and _strip_www(current.netloc).lower() == _strip_www(self.start_netloc).lower()):
             self.allowed_netlocs.add(current.netloc)
         self.user_supplied: list[str] = [goal]
+        self._steps = 0
 
     def _snap(self) -> ToolOutcome:
         note = ""
@@ -162,6 +206,18 @@ class ToolExecutor:
         return ToolOutcome(_DECLINED_ACCOUNT)
 
     def execute(self, name: str, tool_input: dict) -> ToolOutcome:
+        # One line per step in the run log (the native host writes it to host.log; the CLI shows nothing).
+        self._steps += 1
+        step = f"step {self._steps}: {' '.join(filter(None, [name, _step_args(name, tool_input)]))}"
+        try:
+            out = self._execute(name, tool_input)
+        except BaseException as e:
+            _log.info("%s -> stopped (%s) | page %s", step, type(e).__name__, _where(self.browser.url))
+            raise
+        _log.info("%s -> %s | page %s", step, _step_result(name, out), _where(self.browser.url))
+        return out
+
+    def _execute(self, name: str, tool_input: dict) -> ToolOutcome:
         handler = getattr(self, f"_do_{name}", None) if name in _NAMES else None
         if handler is None:
             return ToolOutcome(f"Error: unknown tool {name}.", is_error=True)
