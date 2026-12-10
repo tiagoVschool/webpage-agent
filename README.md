@@ -69,9 +69,11 @@ Using it:
 2. Click the Webpage Agent toolbar icon to open the side panel (if you don't see it, pin it from the puzzle-piece menu).
 3. Type a goal and click **Start**, then allow the site in Chrome's prompt.
 
-The agent asks its questions and confirmations in the panel. **Stop** ends the run, and so does closing the panel. A cost line shows this run and the running total. Each site the agent moves to asks in the panel during that run, even a site you allowed in an earlier run (Chrome remembers the site; the agent still asks once per run). Account/settings pages are refused; the agent may only go back or leave them.
+The agent asks its questions and confirmations in the panel. **Stop** ends the run, and so does closing the panel. A cost line shows this run and the running total. Each site the agent moves to asks in the panel during that run, even a site you allowed in an earlier run (Chrome remembers the site; the agent still asks once per run). If you deny a site, you aren't asked about it again in the same run, and the agent goes back. Your answers stay in the panel's log. Account/settings pages are refused; the agent may only go back or leave them.
 
 Keep the agent's tab visible while it works: Chrome slows down background tabs, and the panel shows a tip if the tab is hidden.
+
+Each run's steps are logged to `%LOCALAPPDATA%\webpage-agent\host.log`: which tool ran, on which element, what came of it and on which site (the site only, never the rest of the address). Nothing you type or answer goes there, and no page text: only the app's own fixed messages are logged word for word, anything else just as an error.
 
 Rules for real accounts:
 

@@ -51,6 +51,11 @@ function makeChrome(opts = {}) {
         if (inj.args && inj.args[0] === "__visibility") return [{ result: c.visibility }];
         if (inj.args && inj.args[0] === "__canGoBack") await opts.onBack?.(c);
         if (inj.args && inj.args[0] === "__canGoBack") return [{ result: opts.canGoBack ?? false }];
+        if (inj.args && inj.args[0] === "__historyBack") {
+          c.wentBack = inj.target.tabId;
+          await opts.onHistoryBack?.(c, inj.target.tabId);
+          return [{ result: undefined }];
+        }
         await opts.onPageCall?.(c, inj);
         return [{ result: c.pageResult }];
       },
@@ -72,6 +77,7 @@ function makeChrome(opts = {}) {
       async goBack(id) {
         if (opts.goBackThrows) throw new Error("Cannot find a next page in history.");
         c.wentBack = id;
+        c.chromeBack = id; // Chrome's own back, which skips pages left without a real click
       },
       async remove(id) { c.removedTabs.push(id); delete c.tabs_[id]; },
     },
@@ -176,17 +182,16 @@ test("a denied permission replies with an action error", async () => {
   assert.equal(r.ok, false);
   assert.equal(r.error_kind, "action");
   // Ends with the advice Python passes on as is, so the model leaves instead of reading the page again.
-  assert.equal(r.error, "permission denied for https://shop.test. "
+  assert.equal(r.error, "the tab is on https://shop.test, which the user didn't allow in this run, so the agent can't read or act there. "
     + "Use go_back, or wait_for_user if the user needs to do something here.");
 });
 
 test("go_back and go_to leave a site not allowed in this run without asking or touching it", async () => {
   // Chrome still allows news.test from an earlier run; this run never approved it.
   const c = await started({ granted: ["https://shop.test", "https://news.test"] });
-  c.chrome.tabs.goBack = async (id) => { c.wentBack = id; c.tabs_[id].url = "https://shop.test/cart"; };
   c.tabs_[1].url = "https://news.test/article"; // a link took the tab here; the user denied this site
   const back = await c.mod.runCommand({ type: "go_back", id: 1 });
-  assert.deepEqual([back.ok, back.url, c.wentBack], [true, "https://shop.test/cart", 1]);
+  assert.deepEqual([back.ok, back.url, c.chromeBack], [true, "https://shop.test/cart", undefined]);
   c.tabs_[1].url = "https://news.test/article";
   const to = await c.mod.runCommand({ type: "go_to", id: 2, url: "https://shop.test/" });
   assert.equal(to.ok, true);
@@ -200,15 +205,133 @@ test("go_back and go_to leave a site not allowed in this run without asking or t
   assert.equal(c.scripts.length, 0);
 });
 
-test("go_back that stays on a site not allowed in this run says so instead of ok", async () => {
-  const c = await started();
-  c.chrome.tabs.goBack = async (id) => { c.wentBack = id; c.tabs_[id].url = "https://news.test/front"; };
+test("go_back from a denied site returns to the page the agent left, whatever Chrome's history skips", async () => {
+  // Chrome's own back would skip the article: it navigated away without a real click.
+  const c = await started({ granted: ["https://shop.test", "https://news.test"] });
+  c.tabs_[1].url = "https://shop.test/item#reviews";
+  assert.equal((await c.mod.runCommand({ type: "snapshot", id: 1, max_chars: 10 })).ok, true);
+  c.tabs_[1].url = "https://news.test/article"; // the agent's click on a link took the tab here
+  const back = await c.mod.runCommand({ type: "go_back", id: 2 });
+  assert.deepEqual([back.ok, back.url], [true, "https://shop.test/item#reviews"]);
+  assert.deepEqual(c.updates.at(-1), [1, { url: "https://shop.test/item#reviews" }]);
+  assert.equal(c.chromeBack, undefined);
+});
+
+const NEWS_DENIED = "the tab is on https://news.test, which the user didn't allow in this run, so the agent "
+  + "can't read or act there. Use go_back, or wait_for_user if the user needs to do something here.";
+
+test("a site denied in this run is not asked about again until the next run", async () => {
+  const c = await started({ granted: ["https://shop.test", "https://news.test"] }); // Chrome allowed both before
   c.tabs_[1].url = "https://news.test/article";
-  const r = await c.mod.runCommand({ type: "go_back", id: 1 });
-  assert.deepEqual([r.ok, r.error_kind, r.url], [false, "action", "https://news.test/front"]);
-  assert.equal(r.error, "still on https://news.test, which isn't allowed in this run; go_to can open the "
-    + "starting site. Use go_back, or wait_for_user if the user needs to do something here.");
-  assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 10 });
+  await flush();
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://news.test", granted: false });
+  await flush();
+  assert.equal(lastReply(c).error, NEWS_DENIED);
+  sendHost(c, { type: "snapshot", id: 2, max_chars: 10 }); // no second prompt: the answer stands
+  await flush();
+  assert.deepEqual([lastReply(c).id, lastReply(c).ok, lastReply(c).error], [2, false, NEWS_DENIED]);
+  assert.equal(c.panel.sent.filter((m) => m.type === "permission").length, 1);
+  assert.equal(c.scripts.length, 0);
+  c.panel.onMessage.fire({ type: "start", goal: "again", tabId: 1, url: "https://shop.test/cart" });
+  await flush();
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "snapshot", id: 3, max_chars: 10 }); // a new run asks again
+  await flush();
+  assert.equal(c.panel.sent.filter((m) => m.type === "permission").length, 2);
+});
+
+test("after an action lands on a site not allowed in this run, nothing is injected there", async () => {
+  const c = await started({
+    granted: ["https://shop.test", "https://news.test"],
+    onPageCall: (cc, inj) => { if (inj.args[0] === "click") { cc.tabs_[1].url = "https://news.test/a"; cc.injected = false; } },
+  });
+  const r = await c.mod.runCommand({ type: "click", id: 1, element_id: 3 });
+  assert.deepEqual([r.ok, r.url], [true, "https://news.test/a"]);
+  const afterClick = c.scripts.slice(c.scripts.findIndex((s) => s.args && s.args[0] === "click") + 1);
+  assert.deepEqual(afterClick, []);
+});
+
+// A busy page (or one with a beforeunload handler) can hold the tab for a moment after goBack/update:
+// the tab keeps its old address and reports itself loaded until the new navigation starts.
+function slowToLeave(c, toUrl, ms = 800) {
+  return (id) => setTimeout(() => {
+    c.tabs_[id].url = toUrl;
+    c.chrome.tabs.onUpdated.fire(id, { url: toUrl });
+  }, ms);
+}
+
+// tabs.update({url}) whose navigation only shows after ms, as on a busy page.
+function slowUpdates(c, ms = 800) {
+  const update = c.chrome.tabs.update;
+  c.chrome.tabs.update = async (id, props) => {
+    if (!props.url) return update(id, props);
+    c.updates.push([id, props]);
+    slowToLeave(c, props.url, ms)(id);
+    return c.tabs_[id];
+  };
+}
+
+test("go_back off a site not allowed in this run waits for a page slow to let the tab leave", async (t) => {
+  const c = await started();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  slowUpdates(c);
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "go_back", id: 1 });
+  await advance(t, 2500);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.url], [1, true, "https://shop.test/cart"]);
+});
+
+test("go_back on an allowed site waits for a page slow to let the tab leave", async (t) => {
+  const c = await started({ canGoBack: true, onHistoryBack: (cc, id) => slowToLeave(cc, "https://shop.test/cart")(id) });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  c.tabs_[1].url = "https://shop.test/item";
+  sendHost(c, { type: "go_back", id: 2 });
+  await advance(t, 2500);
+  assert.deepEqual([lastReply(c).id, lastReply(c).url], [2, "https://shop.test/cart"]);
+});
+
+test("go_to waits for a page slow to let the tab leave", async (t) => {
+  const c = await started();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  slowUpdates(c);
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "go_to", id: 3, url: "https://shop.test/" });
+  await advance(t, 2500);
+  assert.deepEqual([lastReply(c).id, lastReply(c).url], [3, "https://shop.test/"]);
+});
+
+test("go_to waits even when the old page was still loading (an ad frame) as it began", async (t) => {
+  const c = await started();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  slowUpdates(c);
+  c.tabs_[1].status = "loading";
+  setTimeout(() => { c.tabs_[1].status = "complete"; c.chrome.tabs.onUpdated.fire(1, { status: "complete" }); }, 200);
+  sendHost(c, { type: "go_to", id: 4, url: "https://shop.test/" });
+  await advance(t, 2500);
+  assert.deepEqual([lastReply(c).id, lastReply(c).url], [4, "https://shop.test/"]);
+});
+
+test("a navigation that is pending but not yet committed is waited for", async (t) => {
+  // What Chrome shows while a busy page holds the tab: the new address as pendingUrl, the old one as url.
+  const c = await started();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const update = c.chrome.tabs.update;
+  c.chrome.tabs.update = async (id, props) => {
+    if (!props.url) return update(id, props);
+    c.tabs_[id].pendingUrl = props.url;
+    setTimeout(() => {
+      c.tabs_[id].url = props.url;
+      delete c.tabs_[id].pendingUrl;
+      c.chrome.tabs.onUpdated.fire(id, { url: props.url });
+    }, 900);
+    return c.tabs_[id];
+  };
+  c.tabs_[1].url = "https://news.test/article";
+  sendHost(c, { type: "go_back", id: 5 });
+  await advance(t, 2500);
+  assert.deepEqual([lastReply(c).id, lastReply(c).url], [5, "https://shop.test/cart"]);
 });
 
 test("a late reply from the page is a page error, never success", async () => {
@@ -342,12 +465,69 @@ test("removing the agent tab makes the next reply tab_gone", async () => {
   assert.equal(r.error_kind, "tab_gone");
 });
 
-test("go_back with history uses chrome.tabs.goBack", async () => {
+test("a page-side back that only gets to run late does nothing", async () => {
+  const c = await started({ canGoBack: true, onHistoryBack: (cc, id) => slowToLeave(cc, "https://shop.test/a", 0)(id) });
+  const t0 = Date.now();
+  await c.mod.runCommand({ type: "go_back", id: 1 });
+  const inj = c.scripts.find((s) => s.args && s.args[0] === "__historyBack");
+  const until = inj.args[1];
+  assert.ok(until > t0 && until <= Date.now() + c.mod.settings.pageTimeoutMs);
+  let backs = 0;
+  globalThis.history = { back: () => { backs++; } };
+  const realNow = Date.now;
+  try {
+    Date.now = () => until; // on time: goes back
+    assert.deepEqual(inj.func(...inj.args), { ok: true });
+    Date.now = () => until + 1; // late (the worker already gave up on it): does nothing
+    assert.deepEqual(inj.func(...inj.args), { __late: true });
+    assert.equal(backs, 1);
+  } finally {
+    Date.now = realNow;
+    delete globalThis.history;
+  }
+});
+
+test("a page-side back the page never answers says it may still have happened", async (t) => {
+  const c = await started({ canGoBack: true, onHistoryBack: () => new Promise(() => {}) });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  sendHost(c, { type: "go_back", id: 2 });
+  await advance(t, 20500);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.error],
+    [2, false, "action", "the page did not respond; the action may still have happened"]);
+});
+
+test("a back that doesn't leave the page (only forward history, or just an ad frame) says so", async (t) => {
+  const c = await started({ canGoBack: true }); // history.back() changes nothing here
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  c.tabs_[1].url = "https://shop.test/item";
+  sendHost(c, { type: "go_back", id: 3 });
+  await advance(t, 4500);
+  const r = lastReply(c);
+  assert.deepEqual([r.id, r.ok, r.error_kind, r.url], [3, false, "action", "https://shop.test/item"]);
+  assert.equal(r.error, "going back didn't leave this page; it may be the first page in this tab. "
+    + "go_to can open a page on the starting site");
+});
+
+test("a run started on an account page doesn't make it a page to go back to", async () => {
+  const c = await load({ goBackThrows: false });
+  c.tabs_[1].url = "https://shop.test/settings";
+  c.panel.onMessage.fire({ type: "start", goal: "x", tabId: 1, url: "https://shop.test/settings" });
+  await flush();
+  c.tabs_[1].url = "https://accounts.shop.test/login";
+  await c.mod.runCommand({ type: "go_back", id: 1 });
+  assert.ok(!c.updates.some(([, props]) => props.url));
+  assert.equal(c.chromeBack, 1);
+});
+
+test("go_back with history uses the page's own history.back(), never chrome.tabs.goBack", async () => {
   const c = await started({ canGoBack: true });
   sendHost(c, { type: "go_back", id: 12 });
   await flush();
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(c.wentBack, 1);
+  assert.ok(c.scripts.some((x) => x.args && x.args[0] === "__historyBack"));
+  assert.equal(c.chromeBack, undefined);
   assert.deepEqual(c.removedTabs, []);
 });
 
@@ -466,7 +646,7 @@ test("the permission wait times out", async () => {
   await new Promise((r) => setTimeout(r, 150));
   const r = lastReply(c);
   assert.equal(r.error_kind, "action");
-  assert.equal(r.error, "permission not granted in time for https://shop.test. "
+  assert.equal(r.error, "the user didn't answer in time about https://shop.test, so the agent can't read or act there. "
     + "Use go_back, or wait_for_user if the user needs to do something here.");
   assert.equal(c.mod.settings.permissionTimeoutMs, 50);
   c.mod.settings.permissionTimeoutMs = 25000;
@@ -887,24 +1067,36 @@ test("F3: go_back leaves an account page without touching it or asking for its o
   const c = await started();
   c.tabs_[1].url = "https://accounts.shop.test/login"; // an origin the user never allowed
   const r = await c.mod.runCommand({ type: "go_back", id: 1 });
-  assert.equal(r.ok, true);
-  assert.equal(c.wentBack, 1);
+  assert.deepEqual([r.ok, r.url], [true, "https://shop.test/cart"]); // the last page the agent used
+  assert.deepEqual(c.updates.at(-1), [1, { url: "https://shop.test/cart" }]);
+  assert.equal(c.chromeBack, undefined);
   assert.equal(c.scripts.length, 0);
   assert.ok(!c.panel.sent.some((m) => m.type === "permission"));
 });
 
-test("F3: go_back from an account page with no history stays put", async () => {
+test("F3: go_back from an account page returns to the last page used even with no history", async () => {
   const c = await started({ goBackThrows: true });
   c.tabs_[1].url = "https://shop.test/settings";
   const r = await c.mod.runCommand({ type: "go_back", id: 1 });
-  assert.equal(r.ok, true);
-  assert.equal(r.url, "https://shop.test/settings");
+  assert.deepEqual([r.ok, r.url], [true, "https://shop.test/cart"]);
   assert.deepEqual(c.removedTabs, []);
 });
 
-test("F3: go_back from an adopted account page with no history returns to its opener", async () => {
+test("F3: go_back from an adopted account page returns to the last page used in that tab", async () => {
   const c = await adoptedSetup({ goBackThrows: true });
   c.tabs_[9].url = "https://accounts.shop.test/x";
+  const r = await c.mod.runCommand({ type: "go_back", id: 2 });
+  assert.deepEqual(c.removedTabs, []);
+  assert.equal(r.url, "https://shop.test/pop");
+});
+
+test("F3: go_back from an adopted tab never used and with no history returns to its opener", async () => {
+  const c = await started({
+    goBackThrows: true,
+    onPageCall: (cc, inj) => { if (inj.args[0] === "scroll") cc.chrome.tabs.onCreated.fire({ id: 9, openerTabId: 1 }); },
+  });
+  c.tabs_[9] = { id: 9, url: "https://accounts.shop.test/x", status: "complete", openerTabId: 1 };
+  await c.mod.runCommand({ type: "scroll", id: 50, direction: "down" }); // opens tab 9 straight onto an account page
   const r = await c.mod.runCommand({ type: "go_back", id: 2 });
   assert.deepEqual(c.removedTabs, [9]);
   assert.equal(r.url, "https://shop.test/cart");
@@ -982,7 +1174,7 @@ test("F7: Allow is re-checked with Chrome before the site is approved", async ()
   await flush();
   c.panel.onMessage.fire({ type: "permission_result", origin: "https://other.test", granted: true }); // Chrome disagrees
   await flush();
-  assert.equal(lastReply(c).error, "permission denied for https://other.test. "
+  assert.equal(lastReply(c).error, "the tab is on https://other.test, which the user didn't allow in this run, so the agent can't read or act there. "
     + "Use go_back, or wait_for_user if the user needs to do something here.");
   sendHost(c, { type: "snapshot", id: 2, max_chars: 1 });
   await flush();
