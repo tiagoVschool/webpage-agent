@@ -115,31 +115,52 @@ def _strip_www(netloc: str) -> str:
 
 _log = logging.getLogger("webpage_agent.tools")
 _PRIVATE_RESULTS = {"ask_user", "wait_for_user", "finish"}  # results carry the user's words
+# Results whose wording is the app's own (this file's and the extension worker's fixed messages); only
+# these are logged word for word. Anything else, e.g. a page_tools error quoting the page, is not.
+_FIXED_RESULT_RE = re.compile(
+    r"^(Blocked: |The user declined|Error: (invalid input for |"
+    r"element \d+ is (not on the current page|not a text field|disabled|not a dropdown)|"
+    r"no element \d+ on the current page|the tab is on |the user didn't answer in time about |still on |"
+    r"the page changed while waiting for permission|the page did not respond|the browser action failed|"
+    r"the run was stopped|this page can't be used by the agent|This is an account or settings page|"
+    r"that address |nothing to scroll|direction must be))")
+_UNSAFE_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _clean(text: str, limit: int = 160) -> str:
+    """One line, no control characters (a value can't forge a log line), at most `limit` characters."""
+    return _UNSAFE_CHARS_RE.sub(" ", text)[:limit]
 
 
 def _where(url: str | None) -> str:
-    """The address without its query or fragment, which can carry personal details."""
+    """The address without user:password, query or fragment, which can carry personal details."""
     try:
         p = urlsplit(url or "")
+        host, port = p.hostname, p.port
     except ValueError:
         return ""
-    return f"{p.scheme}://{p.netloc}{p.path}" if p.netloc else ""
-
-
-def _step_args(name: str, tool_input) -> str:
-    if not isinstance(tool_input, dict):
+    if not host:
         return ""
-    parts = []
-    if "element_id" in tool_input:
-        parts.append(f"element {tool_input['element_id']}")
-    if name == "type_text":
-        parts.append(f"{len(str(tool_input.get('text', '')))} characters"
-                     + (", Enter" if tool_input.get("press_enter") else ""))
-    elif name == "scroll":
-        parts.append(str(tool_input.get("direction", "")))
-    elif name == "go_to":
-        parts.append(_where(str(tool_input.get("url", ""))))
-    return ", ".join(p for p in parts if p)
+    return _clean(f"{p.scheme}://{host}{f':{port}' if port else ''}{p.path}", 200)
+
+
+def _step_label(name: str, tool_input) -> str:
+    if name not in _NAMES:
+        return "unknown tool"
+    parts = [name]
+    if isinstance(tool_input, dict):
+        if "element_id" in tool_input:
+            el = tool_input["element_id"]
+            parts.append(f"element {el}" if type(el) is int else "element ?")
+        if name == "type_text":
+            parts.append(f"{len(str(tool_input.get('text', '')))} characters"
+                         + (", Enter" if tool_input.get("press_enter") is True else ""))
+        elif name == "scroll":
+            d = tool_input.get("direction")
+            parts.append(d if d in ("up", "down") else "?")
+        elif name == "go_to":
+            parts.append(_where(str(tool_input.get("url", ""))) or "?")
+    return parts[0] + (" " + ", ".join(parts[1:]) if len(parts) > 1 else "")
 
 
 def _step_result(name: str, out: ToolOutcome) -> str:
@@ -149,8 +170,10 @@ def _step_result(name: str, out: ToolOutcome) -> str:
         return "ok, new tab" if out.content.startswith("The last action opened a new tab") else "ok"
     if name in _PRIVATE_RESULTS:
         return "error" if out.is_error else "ok"
-    lines = out.content.splitlines()
-    return lines[0][:160] if lines else ("error" if out.is_error else "ok")
+    first = out.content.splitlines()[0] if out.content else ""
+    if _FIXED_RESULT_RE.match(first):
+        return _clean(first)
+    return "error (details not logged)" if out.is_error else "done (details not logged)"
 
 
 class ToolExecutor:
@@ -208,7 +231,7 @@ class ToolExecutor:
     def execute(self, name: str, tool_input: dict) -> ToolOutcome:
         # One line per step in the run log (the native host writes it to host.log; the CLI shows nothing).
         self._steps += 1
-        step = f"step {self._steps}: {' '.join(filter(None, [name, _step_args(name, tool_input)]))}"
+        step = f"step {self._steps}: {_step_label(name, tool_input)}"
         try:
             out = self._execute(name, tool_input)
         except BaseException as e:
