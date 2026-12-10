@@ -110,6 +110,16 @@ def test_action_error_maps_to_browser_action_error():
     assert b.is_open() and b.url == "https://shop.test/z"
 
 
+def test_a_late_action_reply_reaches_the_model_as_is():
+    from webpage_agent.tools import ToolExecutor
+    late = "the page did not respond; the action may still have happened"
+    b, _ = browser(ok({"tag": "button", "role": "button", "name": "Add"}),  # describe
+                   ok({"title": "Shop", "heading": "", "paymentFields": False}),  # pageInfo
+                   {"ok": False, "error_kind": "action", "error": late, "url": "https://shop.test/a"})
+    out = ToolExecutor(b, object(), "https://shop.test/", "add it").execute("click", {"element_id": 3})
+    assert out.is_error and out.content == f"Error: {late}. Call read_page to see the current page."
+
+
 def test_tab_gone_closes_and_raises_page_error():
     b, _ = browser({"ok": False, "error_kind": "tab_gone", "error": "tab closed"})
     assert b.is_open()

@@ -210,7 +210,10 @@ def test_user_supplied_strict(text, supplied, expected):
     ({"role": "button", "name": "Add to cart"}, False),
     ({"tag": "a", "role": "link", "name": "Unfollow", "href": "#"}, True),
     ({"tag": "a", "role": "link", "name": "Unfollow", "href": "javascript:void(0)"}, True),
-    ({"tag": "a", "role": "link", "name": "Like Water", "href": "https://open.spotify.com/track/1"}, False)])
+    ({"tag": "a", "role": "link", "name": "Like Water", "href": "https://open.spotify.com/track/1"}, False),
+    ({"role": "button", "name": "Confirm removal"}, True),
+    ({"role": "button", "name": "Confirm deletion"}, True),
+    ({"role": "menuitem", "name": "Removal from playlist"}, True)])
 def test_is_account_change_step(el, expected):
     assert is_account_change_step("click", el) is expected
 

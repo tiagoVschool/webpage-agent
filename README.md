@@ -109,7 +109,7 @@ What happens then:
 - **Any other site:** the agent never performs a purchase step. It is blocked, the agent summarizes the cart and total, and you finish in the browser.
 - **Sensitive data:** card numbers, passwords and ID numbers are never typed by the agent. It pauses and you type them yourself.
 - **Personal details:** name, address, email and phone are typed only if you gave them during the run (whole-word match).
-- **Account changes (every site):** clicking a control whose label has follow, unfollow, like, unlike, remove, delete or "save to your library" in it asks you first (labels that only name a song, such as "More options for …" or "Play …", don't); logging out, account/settings/preferences pages, and upgrade, Get/Explore/Try Premium or subscribe controls are blocked outright.
+- **Account changes (every site):** clicking a control whose label has follow, unfollow, like, unlike, remove, removal, delete, deletion or "save to your library" in it asks you first (labels that only name a song, such as "More options for …" or "Play …", don't); logging out, account/settings/preferences pages, and upgrade, Get/Explore/Try Premium or subscribe controls are blocked outright.
 - **Navigation:** `go_to` stays on the starting site.
 
 ## Limits
