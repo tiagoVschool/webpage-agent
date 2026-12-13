@@ -552,3 +552,38 @@ def test_settling_never_waits_past_the_cap_on_a_page_that_never_stops(browser, d
     t0 = time.monotonic()
     browser.snapshot()
     assert time.monotonic() - t0 < 5.0  # SETTLE_CAP_MS
+
+
+def test_a_playing_player_bar_does_not_hold_up_settling(browser, demo_url):
+    # Spotify's player shows the song playing on another device: its clock and slider change every 0.3 s.
+    import time
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""<button>Go</button>
+<div><span id="clock">0:01</span><div role="slider" aria-label="Change progress" id="bar" aria-valuenow="1"></div>
+<div role="progressbar" aria-valuenow="1" style="width:100px;height:4px;background:#888"></div></div>
+<script>
+  let n = 1;
+  setInterval(() => {
+    n += 1;
+    document.getElementById("clock").textContent = "0:" + String(n).padStart(2, "0");
+    document.getElementById("bar").setAttribute("aria-valuenow", n);
+  }, 300);
+</script>"""))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 1.0
+    browser.click(find_id(browser.snapshot(), 'button "Go"'))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 2.0  # nothing else changed: not the 4 s cap
+
+
+def test_a_hidden_page_is_read_without_waiting(browser, demo_url):
+    import time
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app(_LATE_MENU))
+    browser._page.evaluate("Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' })")
+    browser.click(find_id(browser.snapshot(), 'button "Create"'))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 0.5

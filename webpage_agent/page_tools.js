@@ -242,7 +242,17 @@
   let watch = null; // {t0, last, changed, kind, popups, expectPopup, obs, timer}
   const ownStyle = new WeakSet(); // elements whose style our highlight changes: not the page's own changes
   // The page says it is still loading: a "Loading…" or "Searching…" line, a progress bar, a skeleton or spinner.
-  const LOADING_SEL = '[aria-busy="true"],[role="progressbar"],[class*="skeleton" i],[class*="spinner" i]';
+  const LOADING_SEL = '[aria-busy="true"],[role="progressbar"]:not([aria-valuenow]),[class*="skeleton" i],[class*="spinner" i]';
+  // Parts of a page that keep changing on their own (a player's progress bar and clock): not the action's doing.
+  const TICKER_SEL = '[role="slider"],[role="progressbar"],progress,input[type="range"]';
+  const CLOCK = /^-?\d{1,2}:\d{2}(:\d{2})?$/;
+  function ticking(r) {
+    const el = r.target.nodeType === Node.ELEMENT_NODE ? r.target : r.target.parentElement;
+    if (el && el.closest(TICKER_SEL)) return true;
+    if (r.type === "characterData") return CLOCK.test(r.target.nodeValue.trim());
+    return r.type === "childList" && r.addedNodes.length === 1 && r.removedNodes.length <= 1
+      && r.addedNodes[0].nodeType === Node.TEXT_NODE && CLOCK.test(r.addedNodes[0].nodeValue.trim());
+  }
   const LOADING_TEXT = /^(loading|searching|please wait)\s*(\.\.\.|…)?$/i;
   function busy() {
     for (const el of document.querySelectorAll(LOADING_SEL)) if (visible(el) && onScreen(el)) return true;
@@ -275,6 +285,7 @@
     w.obs = new MutationObserver((records) => {
       for (const r of records) {
         if (r.type === "attributes" && (r.attributeName === ATTR || (r.attributeName === "style" && ownStyle.has(r.target)))) continue;
+        if (ticking(r)) continue;
         w.changed = true;
         w.last = performance.now();
         return;
@@ -289,6 +300,12 @@
   // Resolves once the page has caught up with the last action: it changed and then went quiet, a menu its
   // button opens has appeared, or nothing changed for a while. With no action pending, after a short quiet.
   function settled() {
+    // A hidden tab's chained timers can be held back to once a minute: read it as it is (the extension
+    // already gives a hidden tab longer to settle).
+    if (document.visibilityState === "hidden") {
+      stopWatch();
+      return Promise.resolve();
+    }
     const w = watch || startWatch("read");
     return new Promise((resolve) => {
       const check = () => {
