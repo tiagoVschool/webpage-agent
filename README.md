@@ -27,11 +27,11 @@ flowchart LR
 
 1. The page reader turns the current page into a numbered list of its buttons, links, fields and text (no screenshots), with any open menu or dialog listed first.
 2. Claude picks one of 10 tools: read the page, click, type, choose an option, scroll, go back, open a page on the same site, ask you something, wait for you, or finish.
-3. The Python host checks the step against the safety guards, the extension carries it out in the tab, and the new page goes back to Claude.
+3. The Python host checks the step against the safety guards, the extension carries it out in the tab, and the new page goes back to Claude. Sites like Spotify update in place without loading a new page, so the reader first waits for what the step set off: a menu to appear, a list to fill in, a "Loading…" placeholder to go (never more than 4 seconds).
 
 Every step is written to a local log (tool, element, result, site), without page text or anything you type.
 
-498 automated tests (361 in Python, 137 for the extension) cover the safety guards, the page reader on test pages in headless Chromium, the extension's handling of tabs and page commands, and the side panel. None of them call the API.
+516 automated tests (371 in Python, 145 for the extension) cover the safety guards, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
 
 ## Setup (Windows)
 

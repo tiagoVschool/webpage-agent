@@ -213,7 +213,7 @@ def test_page_tools_loads_despite_an_element_with_id___agent(pw_page):
     assert pw_page.evaluate("!!window.__agent")  # the element is reachable as window.__agent
     pw_page.add_script_tag(path=str(PAGE_TOOLS_PATH))
     assert pw_page.evaluate("typeof window.__agent.snapshot") == "function"
-    assert 'button "Go"' in pw_page.evaluate("window.__agent.snapshot(1000).text")
+    assert 'button "Go"' in pw_page.evaluate("async () => (await window.__agent.snapshot(1000)).text")
     pw_page.evaluate("window.__first = window.__agent")
     pw_page.add_script_tag(path=str(PAGE_TOOLS_PATH))  # a second injection keeps the first instance
     assert pw_page.evaluate("window.__agent === window.__first")
@@ -419,3 +419,171 @@ def test_opened_new_tab_flag_set_only_by_that_action(browser, demo_url):
     browser._page.evaluate(TALL)
     browser.scroll("down")
     assert browser.opened_new_tab is False
+
+
+# ---- single-page apps: the result of an action shows the page after it has caught up ----------------
+
+def _app(body: str) -> str:
+    return "data:text/html," + quote(body)
+
+
+_LATE_MENU = """
+<button id="create" aria-haspopup="menu" aria-label="Create">+</button>
+<script>
+  // Like Spotify's Create button: nothing changes at first (the menu's code is still loading), then the menu
+  // is added at the end of the page.
+  document.getElementById("create").addEventListener("click", () => setTimeout(() => {
+    const m = document.createElement("ul");
+    m.setAttribute("role", "menu");
+    m.style = "position:fixed;top:40px;left:10px";
+    m.innerHTML = '<li><button role="menuitem">Playlist</button></li><li><button role="menuitem">Folder</button></li>';
+    document.body.appendChild(m);
+  }, 1200));
+</script>"""
+
+
+def test_a_menu_that_appears_late_is_in_the_snapshot_after_the_click(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app(_LATE_MENU))
+    browser.click(find_id(browser.snapshot(), 'button "Create"'))
+    snap = browser.snapshot()
+    assert _first_element(snap) == '[1] menuitem "Playlist"'
+    assert "Open menu or dialog" in snap
+
+
+def test_a_menu_that_opens_on_pointerdown_opens(browser, demo_url):
+    # Radix-style menus open on pointerdown and ignore a bare click event.
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""
+<button id="more" aria-haspopup="menu" aria-label="More options for Lo-fi Song">...</button>
+<script>
+  document.getElementById("more").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const m = document.createElement("div");
+    m.setAttribute("role", "menu");
+    m.style = "position:fixed;top:40px;left:10px";
+    m.innerHTML = '<button role="menuitem">Add to playlist</button>';
+    document.body.appendChild(m);
+  });
+</script>"""))
+    browser.click(find_id(browser.snapshot(), 'button "More options for Lo-fi Song"'))
+    assert _first_element(browser.snapshot()) == '[1] menuitem "Add to playlist"'
+
+
+def test_a_page_rendered_in_steps_is_read_when_it_is_done(browser, demo_url):
+    # A new playlist page: the address changes, a placeholder shows, then the real page arrives.
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""
+<button id="new">New playlist</button><main id="main"><h1>Home</h1></main>
+<script>
+  document.getElementById("new").addEventListener("click", () => {
+    history.pushState({}, "", "#playlist/1");
+    document.getElementById("main").innerHTML = "<p>Loading…</p>";
+    setTimeout(() => {
+      document.getElementById("main").innerHTML = '<h1>My Playlist #1</h1><input aria-label="Search for songs">';
+    }, 550); // the playlist's data arriving
+  });
+</script>"""))
+    browser.click(find_id(browser.snapshot(), 'button "New playlist"'))
+    snap = browser.snapshot()
+    assert "# My Playlist #1" in snap and 'textbox "Search for songs"' in snap
+    assert "Loading" not in snap
+
+
+def test_a_number_still_works_after_the_page_redraws_that_element(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""
+<div id="row"><button onclick="document.title='added'">Add Lo-fi Song</button></div>
+<button id="redraw">Redraw</button>
+<script>
+  // Like a React re-render: a fresh element in the same place, without the number the snapshot gave the old one.
+  document.getElementById("redraw").addEventListener("click", () => {
+    const b = document.createElement("button");
+    b.textContent = "Add Lo-fi Song";
+    b.onclick = () => { document.title = "added"; };
+    document.getElementById("row").replaceChildren(b);
+  });
+</script>"""))
+    snap = browser.snapshot()
+    add = find_id(snap, 'button "Add Lo-fi Song"')
+    browser._js("click", find_id(snap, 'button "Redraw"'))  # the page redraws the row; no new snapshot
+    browser._page.wait_for_timeout(100)
+    assert browser.describe(add)["name"] == "Add Lo-fi Song"
+    browser.click(add)
+    assert browser._page.title() == "added"
+
+
+def test_a_redrawn_number_is_not_guessed_when_two_elements_look_the_same(browser, demo_url):
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""
+<div id="row"><button>Add</button></div><button>Add</button>
+<button onclick="document.getElementById('row').innerHTML='<button>Add</button>'">Redraw</button>"""))
+    snap = browser.snapshot()
+    first = find_id(snap, 'button "Add"')
+    browser._js("click", find_id(snap, 'button "Redraw"'))
+    browser._page.wait_for_timeout(100)
+    assert browser.describe(first) is None
+    with pytest.raises(BrowserActionError, match="no element"):
+        browser.click(first)
+
+
+def test_settling_is_quick_when_nothing_happens(browser, demo_url):
+    import time
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("<button>Nothing</button>" + "".join(f"<p>Line {i}</p>" for i in range(30))))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 1.0  # a read with no action before it waits only for a moment of quiet
+    browser.click(find_id(browser.snapshot(), 'button "Nothing"'))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 1.6  # nothing changed: done after FIRST_CHANGE_MS, not the cap
+
+
+def test_settling_never_waits_past_the_cap_on_a_page_that_never_stops(browser, demo_url):
+    import time
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""<button>Go</button><p id="t">0</p>
+<script>setInterval(() => { document.getElementById("t").textContent = Date.now(); }, 100);</script>"""))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 2.5  # READ_CAP_MS
+    browser.click(find_id(browser.snapshot(), 'button "Go"'))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 5.0  # SETTLE_CAP_MS
+
+
+def test_a_playing_player_bar_does_not_hold_up_settling(browser, demo_url):
+    # Spotify's player shows the song playing on another device: its clock and slider change every 0.3 s.
+    import time
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app("""<button>Go</button>
+<div><span id="clock">0:01</span><div role="slider" aria-label="Change progress" id="bar" aria-valuenow="1"></div>
+<div role="progressbar" aria-valuenow="1" style="width:100px;height:4px;background:#888"></div></div>
+<script>
+  let n = 1;
+  setInterval(() => {
+    n += 1;
+    document.getElementById("clock").textContent = "0:" + String(n).padStart(2, "0");
+    document.getElementById("bar").setAttribute("aria-valuenow", n);
+  }, 300);
+</script>"""))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 1.0
+    browser.click(find_id(browser.snapshot(), 'button "Go"'))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 2.0  # nothing else changed: not the 4 s cap
+
+
+def test_a_hidden_page_is_read_without_waiting(browser, demo_url):
+    import time
+    browser.start(f"{demo_url}/index.html")
+    browser.go_to(_app(_LATE_MENU))
+    browser._page.evaluate("Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' })")
+    browser.click(find_id(browser.snapshot(), 'button "Create"'))
+    t0 = time.monotonic()
+    browser.snapshot()
+    assert time.monotonic() - t0 < 0.5
