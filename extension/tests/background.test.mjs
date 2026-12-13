@@ -160,6 +160,23 @@ test("page_tools.js is injected into the isolated world when missing", async () 
   assert.equal(inj.world, "ISOLATED");
 });
 
+test("the panel is told the agent's site when it changes, once per change", async () => {
+  const c = await started();
+  const sites = () => c.panel.sent.filter((m) => m.type === "site");
+  sendHost(c, { type: "snapshot", id: 1, max_chars: 10 });
+  await flush();
+  assert.deepEqual(sites(), []); // still on the starting site
+  c.tabs_[1].url = "https://other.test/x";
+  sendHost(c, { type: "snapshot", id: 2, max_chars: 10 });
+  await flush();
+  c.panel.onMessage.fire({ type: "permission_result", origin: "https://other.test", granted: false });
+  await flush();
+  sendHost(c, { type: "snapshot", id: 3, max_chars: 10 }); // denied this run: refused without asking
+  await flush();
+  assert.equal(lastReply(c).id, 3);
+  assert.deepEqual(sites(), [{ type: "site", origin: "https://other.test" }]);
+});
+
 test("an ungranted origin asks the panel and waits for the answer", async () => {
   const c = await started({ granted: [] });
   sendHost(c, { type: "snapshot", id: 2, max_chars: 10 });

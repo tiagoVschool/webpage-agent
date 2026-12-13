@@ -1,11 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatCost, askChoices, startFlow, permissionFlow, deniedMessage, createStarter, stopRun } from "../sidepanel.js";
+import { formatUsage, endView, statusLine, siteLabel, askChoices, startFlow, permissionFlow, deniedMessage, createStarter, stopRun } from "../sidepanel.js";
 
-test("formatCost formats numbers and numeric strings", () => {
-  assert.equal(formatCost("0.31", 1.27, "20"), "$0.31 this run · $1.27/$20.00");
-  assert.equal(formatCost(0, 0, 25), "$0.00 this run · $0.00/$25.00");
-  assert.equal(formatCost(0.005, 2, 20), "$0.01 this run · $2.00/$20.00");
+test("formatUsage formats numbers and numeric strings", () => {
+  assert.deepEqual(formatUsage("0.31", 1.27, "20"), { run: "$0.31", total: "$1.27", limit: "Limit: $20.00 in total" });
+  assert.deepEqual(formatUsage(0, 0, 25), { run: "$0.00", total: "$0.00", limit: "Limit: $25.00 in total" });
+  assert.equal(formatUsage(0.005, 2, 20).run, "$0.01");
+});
+
+test("endView names how a run ended", () => {
+  assert.deepEqual(endView("finished"), { state: "done", text: "Done", label: "Finished" });
+  for (const s of ["aborted", "stopped"]) assert.deepEqual(endView(s), { state: "ready", text: "Stopped", label: "Stopped" });
+  for (const s of ["error", "run_budget", "total_budget", "step_limit", "api_error", undefined]) {
+    assert.deepEqual(endView(s), { state: "fail", text: "Didn't finish", label: "Didn't finish" });
+  }
+});
+
+test("statusLine: stopping, waiting, working, how the last run ended, or ready", () => {
+  const ended = endView("finished");
+  assert.deepEqual(statusLine({ active: true, stopping: true, waiting: true }), { state: "work", text: "Stopping…" });
+  assert.deepEqual(statusLine({ active: true, waiting: true }), { state: "wait", text: "Waiting for you" });
+  assert.deepEqual(statusLine({ active: true, ended }), { state: "work", text: "Working" });
+  assert.deepEqual(statusLine({ active: false, ended }), { state: "done", text: "Done" });
+  assert.deepEqual(statusLine({ active: false, ended: null }), { state: "ready", text: "Ready" });
+});
+
+test("siteLabel gives the host of a web address or origin, nothing for other pages", () => {
+  assert.equal(siteLabel("https://open.spotify.com/search/lofi"), "open.spotify.com");
+  assert.equal(siteLabel("http://127.0.0.1:8000"), "127.0.0.1");
+  for (const u of ["chrome://newtab/", "about:blank", "", undefined, "not a url"]) assert.equal(siteLabel(u), "");
 });
 
 test("askChoices appends Something else", () => {
@@ -87,9 +110,9 @@ test("permission flow reports denied if request throws", async () => {
   assert.deepEqual(e.posted, [{ type: "permission_result", origin: "https://shop.test", granted: false }]);
 });
 
-test("formatCost omits the limit when it is unknown (never NaN)", () => {
-  assert.equal(formatCost(0.31, 1.27, undefined), "$0.31 this run · $1.27");
-  assert.ok(!formatCost(0.31, 1.27, undefined).includes("NaN"));
+test("formatUsage leaves out an unknown limit and never shows NaN", () => {
+  assert.deepEqual(formatUsage(0.31, 1.27, undefined), { run: "$0.31", total: "$1.27", limit: "" });
+  assert.deepEqual(formatUsage(undefined, "x", null), { run: "—", total: "—", limit: "" });
 });
 
 test("two rapid starts make one permission request and one start", async () => {
@@ -172,8 +195,9 @@ function listeners() {
 
 class El {
   constructor(tag) {
-    Object.assign(this, { tagName: tag.toUpperCase(), children: [], handlers: {}, textContent: "", disabled: false, hidden: false, value: "" });
+    Object.assign(this, { tagName: tag.toUpperCase(), children: [], handlers: {}, attrs: {}, textContent: "", className: "", disabled: false, hidden: false, value: "" });
   }
+  setAttribute(name, value) { this.attrs[name] = String(value); }
   appendChild(c) { this.children.push(c); return c; }
   append(...cs) { cs.forEach((c) => this.appendChild(c)); }
   replaceChildren(...cs) { this.children = cs; }
@@ -189,11 +213,16 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 let loads = 0;
 async function openPanel() {
-  const ids = Object.fromEntries(["goal", "start", "stop", "notice", "prompt", "log", "cost", "summary"]
-    .map((id) => [id, new El(id === "start" || id === "stop" ? "button" : "div")]));
+  const ids = {}; // every element the panel looks up, made on first use
+  const byId = (id) => (ids[id] ||= new El(["start", "stop", "menu"].includes(id) ? "button" : "div"));
   const p = { ids, ports: [], requests: [] };
   p.port = () => p.ports.at(-1);
-  globalThis.document = { getElementById: (id) => ids[id], createElement: (tag) => new El(tag) };
+  const docHandlers = {};
+  globalThis.document = {
+    getElementById: byId, createElement: (tag) => new El(tag),
+    addEventListener: (type, f) => (docHandlers[type] ||= []).push(f),
+  };
+  p.docFire = (type, e = {}) => (docHandlers[type] || []).forEach((f) => f(e));
   globalThis.chrome = {
     runtime: {
       connect() {
@@ -327,4 +356,86 @@ test("F5: permission_cancel leaves another kind of prompt alone", async () => {
   p.port().onMessage.fire({ type: "permission_cancel", origin: "https://a.test" });
   assert.ok(buttonIn(p.ids.prompt, "Allow"));
   assert.ok(buttonIn(p.ids.prompt, "Deny"));
+});
+
+const statusOf = (p) => p.ids["status-text"].textContent;
+
+test("the status line follows the run, and the site follows the agent", async () => {
+  const p = await openPanel();
+  const fire = (m) => p.port().onMessage.fire(m);
+  assert.equal(statusOf(p), "Ready");
+  assert.equal(p.ids.site.textContent, "· shop.test");
+  await startRunIn(p);
+  assert.equal(statusOf(p), "Working");
+  assert.equal(p.ids.status.className, "status work");
+  fire({ type: "ask", id: 5, question: "Which size?", options: ["Quart", "Gallon"] });
+  assert.equal(statusOf(p), "Waiting for you");
+  assert.equal(p.ids.prompt.hidden, false);
+  assert.equal(buttonIn(p.ids.prompt, "Quart").className, "primary"); // the first suggestion stands out
+  assert.equal(buttonIn(p.ids.prompt, "Gallon").className, "");
+  buttonIn(p.ids.prompt, "Quart").click();
+  assert.equal(statusOf(p), "Working");
+  assert.equal(p.ids.prompt.hidden, true); // answered: the card goes, the answer stays in the activity
+  fire({ type: "site", origin: "https://other.test" });
+  assert.equal(p.ids.site.textContent, "· other.test");
+  fire({ type: "finished", status: "finished", summary: "Bought a quart." });
+  assert.equal(statusOf(p), "Done");
+  assert.equal(p.ids.site.textContent, "· shop.test"); // back to the tab a new run would start on
+  assert.equal(p.ids["result-label"].textContent, "Finished");
+  assert.equal(p.ids.result.className, "card result done");
+  assert.equal(p.ids.result.hidden, false);
+});
+
+test("during a run the goal shows as text and Stop takes Start's place", async () => {
+  const p = await openPanel();
+  assert.equal(p.ids.activity.hidden, true); // nothing to show before the first run
+  assert.equal(p.ids.hint.hidden, false);
+  await startRunIn(p);
+  assert.equal(p.ids.goal.hidden, true);
+  assert.equal(p.ids["goal-text"].hidden, false);
+  assert.equal(p.ids["goal-text"].textContent, "make a playlist");
+  assert.equal(p.ids.start.hidden, true);
+  assert.equal(p.ids.stop.hidden, false);
+  assert.equal(p.ids.hint.hidden, true);
+  assert.equal(p.ids.activity.hidden, false);
+  p.ids.stop.click();
+  assert.equal(statusOf(p), "Stopping…");
+  p.port().onMessage.fire({ type: "finished", status: "aborted", summary: "Stopped by the user." });
+  assert.equal(statusOf(p), "Stopped");
+  assert.equal(p.ids["result-label"].textContent, "Stopped");
+  assert.equal(p.ids.goal.hidden, false);
+  assert.equal(p.ids.goal.value, "make a playlist"); // ready to run again
+  assert.equal(p.ids.start.hidden, false);
+  assert.equal(p.ids.stop.hidden, true);
+});
+
+test("the cost appears only in the Usage box, which the ⋯ menu opens", async () => {
+  const p = await openPanel();
+  await startRunIn(p);
+  p.port().onMessage.fire({ type: "status", cost_usd: 0.03, total_usd: 4.34, limit_usd: 20 });
+  assert.equal(p.ids["cost-run"].textContent, "$0.03");
+  assert.equal(p.ids["cost-total"].textContent, "$4.34");
+  assert.equal(p.ids["cost-limit"].textContent, "Limit: $20.00 in total");
+  const outside = Object.entries(p.ids).filter(([id]) => !["cost-run", "cost-total", "cost-limit"].includes(id));
+  assert.ok(outside.every(([, e]) => !descendants(e).some((d) => d.textContent.includes("$"))));
+  assert.equal(p.ids.usage.hidden, true);
+  p.ids.menu.click();
+  assert.equal(p.ids.usage.hidden, false);
+  assert.equal(p.ids.menu.attrs["aria-expanded"], "true");
+  p.docFire("keydown", { key: "Escape" });
+  assert.equal(p.ids.usage.hidden, true);
+  p.ids.menu.click();
+  p.docFire("click"); // a click anywhere else
+  assert.equal(p.ids.usage.hidden, true);
+  assert.equal(p.ids.menu.attrs["aria-expanded"], "false");
+});
+
+test("a run that ends badly says so in the status line and the result card", async () => {
+  const p = await openPanel();
+  await startRunIn(p);
+  p.port().onMessage.fire({ type: "finished", status: "run_budget", summary: "The spending limit for this run has been reached." });
+  assert.equal(statusOf(p), "Didn't finish");
+  assert.equal(p.ids.status.className, "status fail");
+  assert.equal(p.ids.result.className, "card result fail");
+  assert.equal(p.ids.summary.textContent, "The spending limit for this run has been reached.");
 });

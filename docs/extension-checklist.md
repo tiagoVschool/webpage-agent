@@ -20,8 +20,8 @@ Before you start: the API key is saved (`.venv\Scripts\python -m webpage_agent.k
   Expected: the run ends promptly, the panel shows it stopped, and the agent stops touching the tab. You can start a new run afterward.
 - [ ] **8. New site asks permission.** Start on a page that links to another site (for example a Wikipedia article with an external link in its references) and ask the agent to click that link and read the page it opens. Don't ask it to "go to" another site: `go_to` only works on the starting site.
   Expected: after the click, the panel asks "The agent wants to continue on <site> — Allow?" and waits; Allow lets it continue; Deny stops that action. It asks even for a site you allowed in an earlier run. Account or settings pages are refused with no prompt.
-- [ ] **9. Cost line updates.** Watch the panel during any run.
-  Expected: a cost line shows this run's cost and the running total, both rising as the agent works, with no "NaN".
+- [ ] **9. Cost stays private.** Watch the panel during any run.
+  Expected: the cost is not shown in the panel; the ⋯ menu opens a Usage box with this run's cost and the running total, both rising as the agent works, with no "NaN".
 - [ ] **10. Denied site permission.** Start a run on a site you haven't allowed yet and click Deny (or Block) on Chrome's permission prompt.
   Expected: no run starts, nothing happens in the tab, and no cost is added.
 - [ ] **11. Switch tabs mid-run.** Start a Spotify goal, switch to another tab for half a minute while it works, then come back.

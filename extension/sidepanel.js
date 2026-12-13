@@ -7,10 +7,33 @@ const STOPPING = "Stopping — finishing the current step…";
 
 // ---- pure helpers (tested in Node) -----------------------------------------
 
-export function formatCost(run, total, limit) {
-  const d = (n) => Number(n).toFixed(2);
-  const hasLimit = limit !== undefined && limit !== null && Number.isFinite(Number(limit));
-  return `$${d(run)} this run · $${d(total)}` + (hasLimit ? `/$${d(limit)}` : "");
+// The Usage box's three lines. A missing number shows as a dash, an unknown limit as nothing.
+export function formatUsage(run, total, limit) {
+  const known = (n) => n !== undefined && n !== null && n !== "" && Number.isFinite(Number(n));
+  const d = (n) => (known(n) ? "$" + Number(n).toFixed(2) : "—");
+  return { run: d(run), total: d(total), limit: known(limit) ? `Limit: ${d(limit)} in total` : "" };
+}
+
+// How a run ended, from the "finished" message's status: the status line and the result card's label.
+export function endView(status) {
+  if (status === "finished") return { state: "done", text: "Done", label: "Finished" };
+  if (status === "aborted" || status === "stopped") return { state: "ready", text: "Stopped", label: "Stopped" };
+  return { state: "fail", text: "Didn't finish", label: "Didn't finish" };
+}
+
+// The status line under the title. `ended` is endView() of the last run in this panel, or null.
+export function statusLine({ active, stopping, waiting, ended }) {
+  if (active && stopping) return { state: "work", text: "Stopping…" };
+  if (active) return waiting ? { state: "wait", text: "Waiting for you" } : { state: "work", text: "Working" };
+  return ended ? { state: ended.state, text: ended.text } : { state: "ready", text: "Ready" };
+}
+
+// The site shown after the status: the host of a web address or origin, nothing for other pages.
+export function siteLabel(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.hostname : "";
+  } catch { return ""; }
 }
 
 export function askChoices(options) {
@@ -81,58 +104,99 @@ function el(tag, text, cls) {
 
 function init() {
   const $ = (id) => document.getElementById(id);
-  const goal = $("goal"), startBtn = $("start"), stopBtn = $("stop"), notice = $("notice");
-  const promptBox = $("prompt"), log = $("log"), cost = $("cost"), summary = $("summary");
+  const goal = $("goal"), goalText = $("goal-text"), startBtn = $("start"), stopBtn = $("stop"), notice = $("notice");
+  const promptBox = $("prompt"), log = $("log"), summary = $("summary"), result = $("result"), resultLabel = $("result-label");
+  const statusEl = $("status"), statusText = $("status-text"), siteEl = $("site"), hint = $("hint"), activity = $("activity");
+  const menuBtn = $("menu"), usage = $("usage"), costRun = $("cost-run"), costTotal = $("cost-total"), costLimit = $("cost-limit");
   let port = null;
   let active = false;
   let stopping = false;
+  let waiting = false; // a prompt is on show and not answered yet
+  let ended = null; // endView() of the last run in this panel
   let tab = null;
+  let runSite = ""; // where the agent is during a run (the worker says when it moves)
   let lastLimit;
 
   const post = (m) => { try { port?.postMessage(m); } catch { /* port closed */ } };
   const say = (t) => { notice.textContent = t; };
 
-  function setActive(on) {
-    active = on;
-    if (!on) stopping = false;
-    startBtn.disabled = on;
-    goal.disabled = on;
-    stopBtn.disabled = !on || stopping;
-    stopBtn.textContent = stopping ? "Stopping…" : "Stop";
+  function renderStatus() {
+    const v = statusLine({ active, stopping, waiting, ended });
+    statusEl.className = "status " + v.state;
+    statusText.textContent = v.text;
+    const site = siteLabel(active ? runSite : tab?.url);
+    siteEl.textContent = site ? "· " + site : "";
+    log.className = active && !stopping && !waiting ? "working" : ""; // the latest update gets a spinner
   }
 
+  function setActive(on) {
+    active = on;
+    if (!on) { stopping = false; waiting = false; }
+    startBtn.disabled = on;
+    startBtn.hidden = on;
+    goal.disabled = on;
+    goal.hidden = on;
+    goalText.textContent = goal.value.trim();
+    goalText.hidden = !on;
+    stopBtn.disabled = !on || stopping;
+    stopBtn.hidden = !on;
+    stopBtn.textContent = stopping ? "Stopping…" : "Stop";
+    renderStatus();
+  }
+
+  function showUsage(run, total) {
+    const u = formatUsage(run, total, lastLimit);
+    costRun.textContent = u.run;
+    costTotal.textContent = u.total;
+    costLimit.textContent = u.limit;
+  }
+
+  const setMenu = (open) => {
+    usage.hidden = !open;
+    menuBtn.setAttribute("aria-expanded", String(open));
+  };
+
+  const toLatest = () => { log.scrollTop = log.scrollHeight; }; // the list scrolls on its own; show its end
   const addLog = (t, cls) => {
     log.appendChild(el("li", t, cls));
-    log.lastElementChild.scrollIntoView?.({ block: "end" });
+    toLatest();
   };
   let pending = null; // the prompt on show: {origin, controls}; origin only for a permission prompt
   const clearPrompt = () => {
     pending?.controls.forEach((c) => { c.disabled = true; });
     pending = null;
     promptBox.replaceChildren();
+    if (waiting) { waiting = false; renderStatus(); }
   };
 
   // Shows one pending block; after any answer its controls are disabled so a double click sends one answer.
   // The answer is kept in the log, so the run's record shows what the user decided after the prompt is gone.
-  function showPrompt(text, build, origin) {
+  function showPrompt(kind, text, build, origin) {
     clearPrompt();
-    promptBox.appendChild(el("p", text));
+    promptBox.append(el("div", kind, "label"), el("p", text));
     const controls = [];
     const mine = { origin, controls };
     pending = mine;
     const record = (choice) => addLog(`${text} ${choice}`, "answer");
     // Locks the prompt on its first answer; false for any later one. Logs `choice` when given.
+    // The card goes once answered; `pending` stays until the next prompt, so a late outcome can still be told.
     const answered = (choice) => {
       if (controls.some((c) => c.disabled)) return false;
       controls.forEach((c) => { c.disabled = true; });
       if (choice) record(choice);
+      if (pending === mine) { promptBox.hidden = true; waiting = false; renderStatus(); }
       return true;
     };
     const send = (msg, choice) => { if (answered(choice)) post(msg); };
     build(promptBox, controls, { send, answered, record, current: () => pending === mine });
+    promptBox.hidden = false;
+    waiting = true;
+    renderStatus();
+    toLatest(); // the card took room from the list
+    promptBox.scrollIntoView?.({ block: "end" });
   }
-  const button = (label, controls, onClick) => {
-    const b = el("button", label);
+  const button = (label, controls, onClick, cls) => {
+    const b = el("button", label, cls);
     b.type = "button";
     b.addEventListener("click", onClick);
     controls.push(b);
@@ -140,20 +204,21 @@ function init() {
   };
 
   function showAsk(m) {
-    showPrompt(m.question, (box, controls, { send }) => {
+    showPrompt("Question", m.question, (box, controls, { send }) => {
       const row = el("div", undefined, "buttons");
       const text = el("input");
       text.type = "text";
       text.placeholder = "Type your answer and press Enter";
       text.hidden = true;
       controls.push(text);
-      for (const label of askChoices(m.options)) {
+      askChoices(m.options).forEach((label, i) => {
         if (label === SOMETHING_ELSE) {
           row.appendChild(button(label, controls, () => { text.hidden = false; text.focus(); }));
         } else {
-          row.appendChild(button(label, controls, () => send({ type: "answer", id: m.id, text: label }, `You answered "${label}".`)));
+          row.appendChild(button(label, controls, () => send({ type: "answer", id: m.id, text: label }, `You answered "${label}".`),
+            i === 0 ? "primary" : undefined)); // the agent's first suggestion stands out
         }
-      }
+      });
       text.addEventListener("keydown", (e) => {
         const typed = text.value.trim();
         if (e.key === "Enter" && typed) send({ type: "answer", id: m.id, text: typed }, `You answered "${typed}".`);
@@ -163,7 +228,7 @@ function init() {
   }
 
   function showConfirm(m) {
-    showPrompt(m.message, (box, controls, { send }) => {
+    showPrompt("Allow this?", m.message, (box, controls, { send }) => {
       const row = el("div", undefined, "buttons");
       row.append(
         button("Allow", controls, () => send({ type: "confirm_result", id: m.id, allowed: true }, "You chose Allow.")),
@@ -174,15 +239,15 @@ function init() {
   }
 
   function showWait(m) {
-    showPrompt(m.instructions, (box, controls, { send }) => {
+    showPrompt("Your turn", m.instructions, (box, controls, { send }) => {
       const row = el("div", undefined, "buttons");
-      row.appendChild(button("I'm done", controls, () => send({ type: "user_done", id: m.id }, 'You clicked "I\'m done".')));
+      row.appendChild(button("I'm done", controls, () => send({ type: "user_done", id: m.id }, 'You clicked "I\'m done".'), "primary"));
       box.appendChild(row);
     });
   }
 
   function showPermission(m) {
-    showPrompt(`The agent wants to continue on ${m.origin} — Allow?`, (box, controls, { answered, record, current }) => {
+    showPrompt("New site", `The agent wants to continue on ${m.origin} — Allow?`, (box, controls, { answered, record, current }) => {
       const row = el("div", undefined, "buttons");
       const decide = (allow) => {
         if (!answered(allow ? null : "You chose Deny.")) return;
@@ -198,6 +263,15 @@ function init() {
     }, m.origin);
   }
 
+  function showResult(status, text) {
+    ended = endView(status);
+    summary.textContent = text;
+    resultLabel.textContent = ended.label;
+    result.className = "card result " + ended.state;
+    result.hidden = false;
+    toLatest();
+  }
+
   function onMessage(m) {
     switch (m && m.type) {
       case "narrate": addLog(m.text); break;
@@ -208,18 +282,17 @@ function init() {
       case "permission_cancel": // the worker stopped waiting: this prompt can no longer be answered
         if (pending && pending.origin !== undefined && pending.origin === m.origin) clearPrompt();
         break;
+      case "site": runSite = String(m.origin || ""); renderStatus(); break;
       case "status":
         if (m.limit_usd !== undefined && m.limit_usd !== null) lastLimit = m.limit_usd;
-        cost.textContent = formatCost(m.cost_usd, m.total_usd, lastLimit);
+        showUsage(m.cost_usd, m.total_usd);
         break;
       case "error": say(String(m.message)); break;
       case "finished":
         clearPrompt();
         if (notice.textContent === STOPPING) say("");
-        if (m.cost_usd !== undefined && m.total_usd !== undefined) {
-          cost.textContent = formatCost(m.cost_usd, m.total_usd, lastLimit);
-        }
-        summary.textContent = m.summary ? String(m.summary) : "Finished: " + m.status;
+        if (m.cost_usd !== undefined && m.total_usd !== undefined) showUsage(m.cost_usd, m.total_usd);
+        showResult(m.status, m.summary ? String(m.summary) : "Finished: " + m.status);
         setActive(false);
         break;
       default: break;
@@ -231,27 +304,55 @@ function init() {
     port.onMessage.addListener(onMessage);
     port.onDisconnect.addListener(() => {
       port = null;
-      if (active) { clearPrompt(); say("Lost contact with the extension. The run was stopped."); setActive(false); }
+      if (active) {
+        clearPrompt();
+        say("Lost contact with the extension. The run was stopped.");
+        ended = endView("error");
+        setActive(false);
+      }
       setTimeout(connect, 500);
     });
   }
 
   async function refreshTab() {
     try { [tab] = await chrome.tabs.query({ active: true, currentWindow: true }); } catch { /* keep the old one */ }
+    renderStatus();
   }
 
   const starter = createStarter({
     chrome, getTab: () => tab, getGoal: () => goal.value, say,
     onBusy: (b) => { startBtn.disabled = b; },
-    post: (m) => { log.replaceChildren(); setActive(true); post(m); },
+    post: (m) => {
+      log.replaceChildren();
+      runSite = tab?.url || "";
+      ended = null;
+      result.hidden = true;
+      summary.textContent = "";
+      hint.hidden = true;
+      activity.hidden = false;
+      costRun.textContent = "—";
+      setActive(true);
+      post(m);
+    },
     isConnected: () => port !== null,
   });
   startBtn.addEventListener("click", () => {
-    say(""); summary.textContent = ""; cost.textContent = "";
+    say("");
     // No await before this call: the permission prompt needs the click's user gesture.
     starter();
   });
   stopBtn.addEventListener("click", () => { stopping = true; setActive(true); stopRun({ post, clearPrompt, say }); });
+
+  menuBtn.addEventListener("click", (e) => { e.stopPropagation?.(); setMenu(usage.hidden); });
+  usage.addEventListener("click", (e) => e.stopPropagation?.()); // reading it doesn't close it
+  document.addEventListener("click", () => setMenu(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
+
+  // The page's starting state, set here as well as in the markup.
+  setMenu(false);
+  result.hidden = true;
+  activity.hidden = true;
+  setActive(false);
 
   chrome.tabs.onActivated.addListener(refreshTab);
   chrome.tabs.onUpdated.addListener((id, info) => { if (!tab || id === tab.id || info.url) refreshTab(); });

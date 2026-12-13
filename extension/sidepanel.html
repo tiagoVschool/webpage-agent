@@ -6,17 +6,46 @@
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
-  <label for="goal">Goal</label>
-  <textarea id="goal" rows="3" placeholder="What should the agent do on this page?"></textarea>
-  <div class="row">
-    <button id="start" type="button">Start</button>
-    <button id="stop" type="button" disabled>Stop</button>
-  </div>
-  <p id="notice" role="status"></p>
-  <div id="prompt"></div>
-  <ul id="log" aria-live="polite"></ul>
-  <p id="cost"></p>
-  <p id="summary"></p>
+  <header class="top">
+    <div class="heading">
+      <h1>Webpage Agent</h1>
+      <p id="status" class="status ready" role="status"><span class="dot" aria-hidden="true"></span><span id="status-text">Ready</span><span id="site" class="site"></span></p>
+    </div>
+    <div class="menu-wrap">
+      <button id="menu" class="menu" type="button" aria-label="Usage" aria-haspopup="dialog" aria-expanded="false" aria-controls="usage">⋯</button>
+      <div id="usage" class="usage" role="dialog" aria-label="Usage" hidden>
+        <div class="label">Usage</div>
+        <div class="row"><span>This run</span><span id="cost-run">—</span></div>
+        <div class="row"><span>All runs</span><span id="cost-total">—</span></div>
+        <p id="cost-limit" class="small">Updates while the agent runs.</p>
+      </div>
+    </div>
+  </header>
+
+  <section class="card goal">
+    <label class="label" for="goal">Goal</label>
+    <textarea id="goal" rows="3" placeholder="What should the agent do on this page?"></textarea>
+    <p id="goal-text" class="goal-text" hidden></p>
+    <div class="foot">
+      <button id="start" class="primary" type="button">Start</button>
+      <button id="stop" class="stop" type="button" disabled hidden>Stop</button>
+    </div>
+  </section>
+
+  <p id="notice" class="notice" role="status"></p>
+  <p id="hint" class="hint">It asks before using a new site, and stops at checkout.</p>
+
+  <section id="result" class="card result" hidden>
+    <div id="result-label" class="label">Finished</div>
+    <p id="summary"></p>
+  </section>
+
+  <section id="activity" class="activity" hidden>
+    <div class="label">Activity</div>
+    <ul id="log" aria-live="polite"></ul>
+  </section>
+
+  <div id="prompt" class="card ask"></div>
   <script type="module" src="sidepanel.js"></script>
 </body>
 </html>
