@@ -1,17 +1,109 @@
-body { font: 13px/1.4 system-ui, sans-serif; margin: 0; padding: 10px; color: #222; }
-label { font-weight: 600; display: block; margin-bottom: 4px; }
-textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; }
-.row { display: flex; gap: 8px; margin: 8px 0; }
-button { font: inherit; padding: 4px 12px; cursor: pointer; }
+:root {
+  --bg: #f7f7fb;
+  --card: #fff;
+  --line: #e6e7ef;
+  --field: #d9dbe6;
+  --text: #1f2330;
+  --soft: #3b3f52;
+  --muted: #8b8fa3;
+  --accent: #5b5bd6;
+  --amber: #e09b00;
+  --amber-text: #8a5a00;
+  --green: #22a05a;
+  --green-text: #1d7a46;
+  --red: #b42318;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+  background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, "Segoe UI", sans-serif;
+}
+button { font: inherit; cursor: pointer; border-radius: 7px; }
 button:disabled { cursor: default; opacity: 0.5; }
-#notice { color: #a33; margin: 4px 0; min-height: 1em; }
-#prompt:not(:empty) { border: 1px solid #c90; background: #fff8e5; border-radius: 6px; padding: 8px; margin: 8px 0; }
-#prompt p { margin: 0 0 8px; white-space: pre-wrap; }
-#prompt .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
-#prompt input[type=text] { width: 100%; box-sizing: border-box; margin-top: 6px; font: inherit; }
-#log { list-style: none; padding: 0; margin: 8px 0; }
-#log li { padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-#log li::before { content: "› "; color: #888; }
-#log li.answer { font-weight: 600; }
-#cost { color: #666; margin: 4px 0; }
-#summary { font-weight: 600; white-space: pre-wrap; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid rgba(91, 91, 214, 0.45); outline-offset: 1px; }
+
+/* Header: title, status line, usage menu */
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex: none; }
+.heading { min-width: 0; }
+h1 { font-size: 14px; font-weight: 650; margin: 0; }
+.status { margin: 1px 0 0; font-size: 11.5px; display: flex; align-items: center; gap: 5px; min-width: 0; }
+.status .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.site { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status.ready { color: #5b5f73; }
+.status.ready .dot { background: #b4b8c7; }
+.status.work { color: #3b4cc0; }
+.status.work .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(91, 91, 214, 0.18); }
+.status.wait { color: var(--amber-text); }
+.status.wait .dot { background: var(--amber); }
+.status.done { color: var(--green-text); }
+.status.done .dot { background: var(--green); }
+.status.fail { color: var(--red); }
+.status.fail .dot { background: #d92d20; }
+
+.menu-wrap { position: relative; flex: none; }
+.menu { border: none; background: none; color: var(--muted); font-size: 16px; line-height: 20px; padding: 0 5px; letter-spacing: 1px; }
+.menu:hover, .menu[aria-expanded="true"] { background: #e9eaf2; color: var(--text); }
+.usage {
+  position: absolute; right: 0; top: 26px; width: 200px; z-index: 2;
+  background: var(--card); border: 1px solid #e0e1ea; border-radius: 10px; padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(20, 22, 40, 0.16);
+}
+.usage .row { display: flex; justify-content: space-between; padding: 3px 0; }
+.usage .row span:last-child { font-weight: 600; font-variant-numeric: tabular-nums; }
+.small { font-size: 11px; color: var(--muted); margin: 4px 0 0; }
+
+/* Cards */
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; flex: none; }
+.label { display: block; font-size: 10.5px; line-height: 15px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+textarea {
+  display: block; width: 100%; min-height: 58px; resize: vertical; font: inherit; color: var(--text);
+  background: var(--card); border: 1px solid var(--field); border-radius: 8px; padding: 7px 9px;
+}
+.goal-text { margin: 0; font-size: 13.5px; font-weight: 500; white-space: pre-wrap; overflow-wrap: anywhere; }
+.foot { display: flex; justify-content: flex-end; margin-top: 8px; }
+.primary { border: 1px solid var(--accent); background: var(--accent); color: #fff; padding: 4px 16px; font-weight: 600; }
+.stop { border: 1px solid #e3b4b4; background: var(--card); color: var(--red); padding: 3px 12px; }
+
+.notice { margin: 0; color: var(--red); flex: none; }
+.notice:empty { display: none; }
+.hint { margin: 0; font-size: 12px; color: var(--muted); flex: none; }
+
+.result { border-left: 3px solid #b4b8c7; }
+.result p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.result.done { border-left-color: var(--green); }
+.result.done .label { color: var(--green-text); }
+.result.fail { border-left-color: #d92d20; }
+.result.fail .label { color: var(--red); }
+
+/* Activity: when it outgrows the panel its list shrinks and scrolls (the label stays), so a card below it stays in view */
+.activity { flex: 0 1 auto; min-height: 72px; display: flex; flex-direction: column; }
+#log { list-style: none; margin: 0; padding: 0; flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+/* Whole-pixel line heights here: a fractional list height reads as 1px of overflow and shows a scrollbar. */
+#log li { position: relative; padding: 4px 0 4px 22px; line-height: 19px; color: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+#log li::before {
+  content: "✓"; position: absolute; left: 2px; top: 6.5px; width: 14px; height: 14px; border-radius: 50%;
+  background: #e3f5ea; color: var(--green-text); font-size: 9px; font-weight: 700; line-height: 14px; text-align: center;
+}
+#log li.answer { color: var(--text); }
+#log li.answer::before { content: "↳"; background: #fff3d6; color: var(--amber-text); font-size: 10px; }
+#log.working li:last-child:not(.answer)::before {
+  content: ""; background: var(--card); border: 2px solid #c9cbf3; border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #log.working li:last-child::before { animation: none; } }
+
+/* Question, confirmation, permission and "your turn" card */
+#prompt:empty { display: none; }
+.ask { border-left: 3px solid var(--amber); }
+.ask > .label { color: var(--amber-text); }
+.ask p { margin: 0 0 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask button { border: 1px solid var(--field); background: var(--card); color: var(--text); padding: 5px 11px; }
+.ask button.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 500; }
+.ask input[type=text] {
+  width: 100%; margin-top: 8px; font: inherit; color: var(--text);
+  border: 1px solid var(--field); border-radius: 7px; padding: 6px 9px;
+}

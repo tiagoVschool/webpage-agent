@@ -48,6 +48,7 @@ let keptTabs = new Set(); // tabs with autoDiscardable turned off for this run
 let runApprovedOrigins = new Set(); // origins the user allowed in this run (Chrome keeps grants forever)
 let runDeniedOrigins = new Set(); // origins the user turned down in this run: not asked about again
 let lastUsedUrl = new Map(); // tabId -> the last page the agent used there in this run (where go_back returns)
+let lastSite = ""; // the agent tab's origin as last told to the panel (its status line shows it)
 let hiddenTipSent = false;
 let acting = false;
 let pendingAdopt = null;
@@ -126,6 +127,7 @@ function startRun({ goal, tabId, url }, port) {
   runApprovedOrigins = new Set([originOf(url)]);
   runDeniedOrigins = new Set();
   lastUsedUrl = new Map(isForbiddenUrl(url) ? [] : [[tabId, url]]); // never an account page to return to
+  lastSite = originOf(url); // the panel already shows the starting site
   hiddenTipSent = false;
   tabGone = false;
   acting = false;
@@ -376,6 +378,8 @@ export async function runCommand(msg) {
   const withUrl = async (fields) => {
     let url;
     try { url = (await chrome.tabs.get(agentTabId)).url; } catch { /* tab gone */ }
+    const site = url ? originOf(url) : "";
+    if (alive() && site && site !== lastSite) { lastSite = site; toPanel({ type: "site", origin: site }); }
     // A page the agent just used successfully is where go_back returns from a page it may not touch.
     if (alive() && fields.ok === true && url && runApprovedOrigins.has(originOf(url)) && !isForbiddenUrl(url)) {
       lastUsedUrl.set(agentTabId, url);
