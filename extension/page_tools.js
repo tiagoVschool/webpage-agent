@@ -10,6 +10,16 @@
   const MORE = "… (more below — use scroll down)";
   const MORE_ABOVE = "… (more above — use scroll up)";
   const LAYER_SEL = '[role="menu"],[role="dialog"],[role="alertdialog"],dialog[open]';
+  const POPUP_SEL = LAYER_SEL + ',[role="listbox"]';
+  // Settling. A single-page app (Spotify, say) changes in place after an action: a menu is drawn, a list is
+  // filled in, a new page is rendered, with no page load for the driver to wait for. So an action starts a
+  // watch on the page, and the next snapshot first waits for what the action set off.
+  const QUIET_MS = 800; // no change for this long after an action: the page has caught up
+  const FIRST_CHANGE_MS = { click: 1000, type: 1000, select: 1000, scroll: 300 }; // nothing changed by then: done
+  const POPUP_MS = 2500; // how long a menu button's menu may take to appear
+  const SETTLE_CAP_MS = 4000; // never wait longer than this after an action
+  const READ_QUIET_MS = 250; // a snapshot with no action before it waits for a moment of quiet,
+  const READ_CAP_MS = 1500; // but no longer than this
   // Card part of the Python sensitive-field regex (guards._SENSITIVE_RE).
   const CARD_RE = /card ?number|credit ?card|cc-?num|expir|\bcvv\b|\bcvc\b|\bcsc\b|security code/i;
   const PAY_FRAME_RE = /stripe|braintree|adyen|paypal|card|payment/i;
@@ -18,8 +28,27 @@
   const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
   const q = (s) => '"' + s.replace(/"/g, '\\"') + '"';
 
+  // Role and name of each numbered element at the last snapshot, to find one the page redrew since.
+  let lastSigs = new Map();
+  const sigOf = (el) => roleOf(el) + "|" + nameOf(el);
+
   function byId(id) {
-    return document.querySelector("[" + ATTR + '="' + String(id).replace(/[^0-9]/g, "") + '"]');
+    const n = String(id).replace(/[^0-9]/g, "");
+    const el = document.querySelector("[" + ATTR + '="' + n + '"]');
+    if (el || !lastSigs.has(n)) return el;
+    // Gone: a page that redraws itself replaces elements with copies that carry no number. Use the copy if
+    // it is the only element on the page with that role and name, and give it the number.
+    const sig = lastSigs.get(n);
+    if (sig.endsWith("|")) return null; // no name: nothing to tell copies apart by
+    let twin = null;
+    for (const c of document.querySelectorAll("a,button,input,select,textarea,[role]")) {
+      if (!isInteractive(c) || !visible(c) || sigOf(c) !== sig) continue;
+      if (twin) return null;
+      twin = c;
+    }
+    if (!twin || twin.hasAttribute(ATTR)) return null;
+    twin.setAttribute(ATTR, n);
+    return twin;
   }
   const noEl = (id) => ({ ok: false, error: "no element " + id + " on the current page" });
 
@@ -209,9 +238,88 @@
     return { items, above, scrolled };
   }
 
-  function snapshot(maxChars) {
+  // ---- settling ----
+  let watch = null; // {t0, last, changed, kind, popups, expectPopup, obs, timer}
+  const ownStyle = new WeakSet(); // elements whose style our highlight changes: not the page's own changes
+  // The page says it is still loading: a "Loading…" or "Searching…" line, a progress bar, a skeleton or spinner.
+  const LOADING_SEL = '[aria-busy="true"],[role="progressbar"],[class*="skeleton" i],[class*="spinner" i]';
+  const LOADING_TEXT = /^(loading|searching|please wait)\s*(\.\.\.|…)?$/i;
+  function busy() {
+    for (const el of document.querySelectorAll(LOADING_SEL)) if (visible(el) && onScreen(el)) return true;
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const t = n.nodeValue.trim();
+      if (t.length && t.length <= 24 && LOADING_TEXT.test(t) && n.parentElement && visible(n.parentElement)) return true;
+    }
+    return false;
+  }
+  const countPopups = () => Array.from(document.querySelectorAll(POPUP_SEL)).filter((e) => visible(e) && onScreen(e)).length;
+
+  function stopWatch() {
+    if (!watch) return;
+    watch.obs.disconnect();
+    clearTimeout(watch.timer);
+    watch = null;
+  }
+
+  // kind: "click" | "type" | "select" | "scroll" for an action, "read" for a snapshot with none before it.
+  function startWatch(kind, el) {
+    stopWatch();
+    const t0 = performance.now();
+    const w = { t0, last: t0, changed: false, kind, popups: 0, expectPopup: false, obs: null, timer: 0 };
+    if (kind === "click" && el) {
+      const pop = (el.getAttribute("aria-haspopup") || "").toLowerCase();
+      w.expectPopup = pop !== "" && pop !== "false" && el.getAttribute("aria-expanded") !== "true"; // opening, not closing
+    }
+    if (w.expectPopup) w.popups = countPopups();
+    w.obs = new MutationObserver((records) => {
+      for (const r of records) {
+        if (r.type === "attributes" && (r.attributeName === ATTR || (r.attributeName === "style" && ownStyle.has(r.target)))) continue;
+        w.changed = true;
+        w.last = performance.now();
+        return;
+      }
+    });
+    w.obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    w.timer = setTimeout(() => { if (watch === w) stopWatch(); }, 15000); // never read: let it go
+    watch = w;
+    return w;
+  }
+
+  // Resolves once the page has caught up with the last action: it changed and then went quiet, a menu its
+  // button opens has appeared, or nothing changed for a while. With no action pending, after a short quiet.
+  function settled() {
+    const w = watch || startWatch("read");
+    return new Promise((resolve) => {
+      const check = () => {
+        if (watch !== w) return resolve(); // a newer action took over
+        const now = performance.now();
+        const age = now - w.t0;
+        const still = now - w.last >= (w.kind === "read" ? READ_QUIET_MS : QUIET_MS) && !busy(); // busy() last: it walks the page
+        let done;
+        if (w.kind === "read") done = still || age >= READ_CAP_MS;
+        else if (age >= SETTLE_CAP_MS) done = true;
+        else if (w.expectPopup && age < POPUP_MS && countPopups() <= w.popups) done = false;
+        else if (w.changed) done = still;
+        else done = age >= FIRST_CHANGE_MS[w.kind];
+        if (done) {
+          stopWatch();
+          resolve();
+        } else setTimeout(check, 80);
+      };
+      check();
+    });
+  }
+
+  async function snapshot(maxChars) {
+    await settled();
+    return snapshotNow(maxChars);
+  }
+
+  function snapshotNow(maxChars) {
     maxChars = maxChars || 8000;
     document.querySelectorAll("[" + ATTR + "]").forEach((e) => e.removeAttribute(ATTR));
+    lastSigs = new Map();
     const url = location.href;
     const title = document.title;
     let out = "URL: " + clip(url, 300) + "\nTitle: " + clip(title, 200) + "\n\n";
@@ -235,6 +343,7 @@
       if (it.kind === "el") {
         n += 1;
         it.el.setAttribute(ATTR, String(n));
+        lastSigs.set(String(n), sigOf(it.el));
       }
       out += text + "\n";
     }
@@ -319,12 +428,31 @@
     return { url: location.href, title: document.title, heading, paymentFields: hasPaymentFields() };
   }
 
+  // What a real mouse click sends, in order. Some menus open on pointerdown or mousedown and ignore a bare
+  // click event; the browser also moves focus on mousedown unless the page prevents it.
+  function press(el) {
+    const r = el.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+    const ptr = { ...at, pointerId: 1, pointerType: "mouse", isPrimary: true };
+    el.dispatchEvent(new PointerEvent("pointerover", ptr));
+    el.dispatchEvent(new MouseEvent("mouseover", at));
+    const down = el.dispatchEvent(new PointerEvent("pointerdown", { ...ptr, buttons: 1 }));
+    const mdown = el.dispatchEvent(new MouseEvent("mousedown", { ...at, buttons: 1 }));
+    if (down && mdown && el.isConnected && typeof el.focus === "function") el.focus({ preventScroll: true });
+    if (el.isConnected) {
+      el.dispatchEvent(new PointerEvent("pointerup", ptr));
+      el.dispatchEvent(new MouseEvent("mouseup", at));
+      el.click();
+    }
+  }
+
   function click(id) {
     const el = byId(id);
     if (!el) return noEl(id);
     if (isDisabled(el)) return { ok: false, error: "element " + id + " is disabled" };
     el.scrollIntoView({ block: "center", inline: "nearest" });
-    setTimeout(() => el.click(), 0);
+    startWatch("click", el);
+    setTimeout(() => press(el), 0);
     return { ok: true };
   }
 
@@ -336,6 +464,7 @@
       el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : el.tagName === "INPUT" ? HTMLInputElement.prototype : null;
     if (!proto) return { ok: false, error: "element " + id + " is not a text field" };
     el.scrollIntoView({ block: "center", inline: "nearest" });
+    startWatch("type", el);
     el.focus();
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -365,6 +494,7 @@
       return { ok: false, error: "no option matching '" + optionText + "'; options: " + opts.map((o) => "'" + norm(o.text) + "'").join(", ") };
     }
     if (match.disabled) return { ok: false, error: "option '" + norm(match.text) + "' is disabled" };
+    startWatch("select", el);
     el.focus();
     el.selectedIndex = match.index;
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -435,6 +565,7 @@
   function scroll(direction) {
     if (direction !== "up" && direction !== "down") return { ok: false, error: "direction must be 'up' or 'down'" };
     const sign = direction === "down" ? 1 : -1;
+    startWatch("scroll", null); // a list may load more as it scrolls
     if (scrollBox(layerScroller(sign), sign)) return { ok: true };
     const before = window.scrollY;
     window.scrollBy({ top: Math.round(window.innerHeight * 0.8) * sign, left: 0, behavior: "instant" });
@@ -447,6 +578,7 @@
     const el = byId(id);
     if (!el) return;
     el.scrollIntoView({ block: "center", inline: "nearest" });
+    ownStyle.add(el);
     const prev = [el.style.outline, el.style.outlineOffset];
     el.style.outline = "3px solid #e11d48";
     el.style.outlineOffset = "2px";
