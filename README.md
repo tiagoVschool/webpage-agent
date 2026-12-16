@@ -2,6 +2,8 @@
 
 An AI agent that works through a website toward a goal you type in plain English, such as "make a Spotify playlist of 10 lo-fi hip hop songs". It reads the page, clicks, types and asks you questions along the way. It runs in a side panel in your own signed-in Chrome, or as a command-line tool against a local demo store. It uses Claude Opus 5.5 through the Claude API.
 
+<p align="center"><img src="docs/images/side-panel.png" width="380" alt="The Webpage Agent side panel after a run on Spotify: the goal, a Finished card saying the playlist was made, and the activity list, including a question the agent asked and the answer given"></p>
+
 The hard part isn't the clicking. It's letting a model act on your real accounts without it doing something you didn't want, so the safety rules are enforced in code, not only asked for in the prompt.
 
 ## Safety, enforced in code
