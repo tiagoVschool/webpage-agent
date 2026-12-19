@@ -114,6 +114,10 @@ class Browser:
     def snapshot(self, max_chars: int = MAX_SNAPSHOT_CHARS) -> str:
         return self._obj("snapshot", max_chars)["text"]
 
+    def evaluate(self, expression: str):
+        """Run a JavaScript expression or function source in the current page; return its result."""
+        return self._page.evaluate(expression)
+
     def describe(self, element_id: int) -> dict | None:
         return self._js("describe", element_id)
 

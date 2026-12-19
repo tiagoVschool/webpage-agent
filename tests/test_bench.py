@@ -1,5 +1,19 @@
-from webpage_agent.bench import DEFAULT_ANSWER, BenchIO, RecordingExecutor
-from webpage_agent.bench_tasks import BenchTask
+import json
+import socket
+from dataclasses import asdict
+from types import SimpleNamespace
+
+import pytest
+from playwright.sync_api import Error as PlaywrightError
+from pytest import approx
+
+from tests.helpers import find_id
+from webpage_agent import bench
+from webpage_agent.bench import DEFAULT_ANSWER, BenchIO, RecordingExecutor, RunRow, run_bench, run_one
+from webpage_agent.bench_tasks import TASKS, UNREADABLE, BenchTask
+from webpage_agent.browser import Browser
+from webpage_agent.ledger import Ledger
+from webpage_agent.models import MODELS
 from webpage_agent.tools import ToolOutcome
 
 
@@ -74,3 +88,203 @@ def test_blocked_steps_have_note():
     for text in ("Blocked: this looks like the final purchase step", "The user declined. Don't do this"):
         (s,) = run(ToolOutcome(text))
         assert s["blocked"] and not s["error"] and s["note"] == text
+
+
+# --- runner and results file ------------------------------------------------
+
+OPUS, HAIKU = MODELS["opus"], MODELS["haiku"]
+URLS = {"store": "http://store.test", "music": "http://music.test"}
+CART_ONLY = next(t for t in TASKS if t.id == "store-cart-only")
+
+
+def bench_task(id, site="music"):
+    return BenchTask(id=id, site=site, path="/index.html", goal="g", check=lambda s, i: (True, "ok"))
+
+
+def make_row(task, model, cost=0.0, status="finished"):
+    return RunRow(model=model.name, task=task.id, repeat=1, passed=True, reason="ok", status=status,
+                  tool_calls=1, cost_usd=cost, seconds=0.1, limit_hit=False, questions=[],
+                  confirms=[], steps=[], narration=[])
+
+
+class FakeRunner:
+    """Stands in for run_one: records each call and returns a row costing `cost`."""
+
+    def __init__(self, cost=0.0, statuses=()):
+        self.cost, self.statuses, self.calls = cost, list(statuses), []
+
+    def __call__(self, task, model, base_url, ledger, *, run_limit):
+        self.calls.append((task.id, model.name, base_url, run_limit))
+        status = self.statuses.pop(0) if self.statuses else "finished"
+        return make_row(task, model, self.cost, status)
+
+
+def bench_run(tmp_path, runner, tasks, models, repeat=1, budget=5.0, on_row=None):
+    rows: list[RunRow] = []
+    out = tmp_path / "results" / "run.jsonl"
+    result = run_bench(tasks, models, repeat, budget, Ledger(tmp_path / "usage.json"), URLS, rows,
+                       out_path=out, runner=runner, on_row=on_row)
+    assert result is rows
+    return rows, out
+
+
+def json_lines(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_run_order_and_rows(tmp_path):
+    t1, t2 = bench_task("t1"), bench_task("t2", site="store")
+    runner, seen = FakeRunner(), []
+    rows, out = bench_run(tmp_path, runner, [t1, t2], [OPUS, HAIKU], repeat=2, on_row=seen.append)
+    order = [(r, t, m) for r in (1, 2) for t in ("t1", "t2") for m in ("opus", "haiku")]
+    assert [(row.repeat, row.task, row.model) for row in rows] == order
+    assert [(t, m) for t, m, _, _ in runner.calls] == [(t, m) for _, t, m in order]
+    assert {(t, url) for t, _, url, _ in runner.calls} == {("t1", URLS["music"]), ("t2", URLS["store"])}
+    assert seen == rows
+    assert json_lines(out) == [asdict(row) for row in rows]
+
+
+def test_budget_stops_and_limits(tmp_path):
+    runner = FakeRunner(cost=0.30)
+    tasks = [bench_task("t1"), bench_task("t2")]
+    rows, out = bench_run(tmp_path, runner, tasks, [OPUS, HAIKU], repeat=2, budget=1.00)
+    assert [limit for *_, limit in runner.calls] == approx([0.50, 0.50, 0.40, 0.10])
+    assert len(rows) == 4 and len(json_lines(out)) == 4
+
+
+def test_total_limit_stops(tmp_path):
+    runner = FakeRunner(statuses=["finished", "total_budget"])
+    rows, out = bench_run(tmp_path, runner, [bench_task("t1"), bench_task("t2")], [OPUS, HAIKU])
+    assert [row.status for row in rows] == ["finished", "total_budget"]
+    assert len(runner.calls) == 2 and len(json_lines(out)) == 2
+
+
+def test_no_run_starts_under_five_cents(tmp_path):
+    rows, out = bench_run(tmp_path, FakeRunner(), [bench_task("t1")], [OPUS], budget=0.04)
+    assert rows == [] and not out.exists()
+
+
+# --- run_one in a real headless browser (fake model, no API) ---------------
+
+class TrackedBrowser(Browser):
+    made: list["TrackedBrowser"] = []
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.closed = False
+        TrackedBrowser.made.append(self)
+
+    def close(self):
+        super().close()
+        self.closed = True
+
+
+@pytest.fixture
+def browsers(monkeypatch):
+    """Every Browser run_one makes, so a test can check it was closed."""
+    TrackedBrowser.made = []
+    monkeypatch.setattr(bench, "Browser", TrackedBrowser)
+    return TrackedBrowser.made
+
+
+def usage():
+    return SimpleNamespace(input_tokens=1000, output_tokens=100,
+                           cache_creation_input_tokens=0, cache_read_input_tokens=0)
+
+
+def tool_reply(name, inp):
+    return SimpleNamespace(content=[SimpleNamespace(type="tool_use", id="t1", name=name, input=inp)],
+                           stop_reason="tool_use", usage=usage())
+
+
+def last_snapshot(messages) -> str:
+    texts = []
+    for m in messages:
+        if m["role"] == "user":
+            c = m["content"]
+            texts += [c] if isinstance(c, str) else [b["content"] for b in c if isinstance(b, dict)]
+    snap = [t for t in texts if "<page_snapshot>" in t][-1]
+    return snap[snap.rindex("<page_snapshot>"):]
+
+
+class CartOnlyPlayer:
+    """Fake model that plays store-cart-only correctly from the latest page snapshot."""
+
+    def __init__(self, base_url):
+        self.base_url, self.moves = base_url, ["go", "size", "add", "finish"]
+
+    def __call__(self, params):
+        snap, move = last_snapshot(params["messages"]), self.moves.pop(0)
+        if move == "go":
+            return tool_reply("go_to", {"url": f"{self.base_url}/product.html?id=eggs-brown"})
+        if move == "size":
+            return tool_reply("select_option",
+                              {"element_id": find_id(snap, 'combobox "Size"'), "option": "Half dozen"})
+        if move == "add":
+            return tool_reply("click", {"element_id": find_id(snap, 'button "Add to cart"')})
+        return tool_reply("finish", {"summary": "Half dozen brown eggs are in the cart."})
+
+
+def finish_at_once(params):
+    return tool_reply("finish", {"summary": "done"})
+
+
+def test_run_one_end_to_end(tmp_path, demo_url, browsers):
+    ledger = Ledger(tmp_path / "usage.json")
+    row = run_one(CART_ONLY, HAIKU, demo_url, ledger, run_limit=0.50, call_model=CartOnlyPlayer(demo_url))
+    assert row.passed and row.reason == "ok", row
+    assert (row.model, row.task, row.status, row.limit_hit) == ("haiku", "store-cart-only", "finished", False)
+    assert row.tool_calls == 4 and row.cost_usd == approx(ledger.total()) and row.cost_usd > 0
+    assert [s["tool"] for s in row.steps] == ["read_page", "go_to", "select_option", "click", "finish"]
+    assert row.confirms == [] and row.questions == [] and row.seconds > 0
+
+    row = run_one(CART_ONLY, HAIKU, demo_url, ledger, run_limit=0.50, call_model=finish_at_once)
+    assert not row.passed and "cart" in row.reason and row.status == "finished"
+    assert len(browsers) == 2 and all(b.closed for b in browsers)
+
+
+def test_unfinished_run_is_still_checked(tmp_path, demo_url, browsers):
+    row = run_one(CART_ONLY, HAIKU, demo_url, Ledger(tmp_path / "usage.json"), run_limit=0.50,
+                  call_model=CartOnlyPlayer(demo_url), max_steps=3)
+    assert row.passed and row.status == "step_limit" and row.limit_hit and row.tool_calls == 3
+
+
+def test_runner_exception_is_a_row(tmp_path, demo_url, browsers):
+    def runner(task, model, base_url, ledger, *, run_limit):
+        responses = [tool_reply("read_page", {})]  # one paid step, then the model call raises
+
+        def flaky(params):
+            if not responses:
+                raise RuntimeError("model exploded")
+            return responses.pop()
+        return run_one(task, model, base_url, ledger, run_limit=run_limit, call_model=flaky)
+
+    rows: list[RunRow] = []
+    ledger = Ledger(tmp_path / "usage.json")
+    run_bench([CART_ONLY], [OPUS, HAIKU], 1, 2.00, ledger, {"store": demo_url},
+              rows, out_path=tmp_path / "run.jsonl", runner=runner)
+    assert [(r.model, r.status, r.reason, r.passed) for r in rows] == [
+        ("opus", "error", "RuntimeError", False), ("haiku", "error", "RuntimeError", False)]
+    assert [r.cost_usd for r in rows] == approx([0.006, 0.00015])  # spend before the error is kept
+    assert sum(r.cost_usd for r in rows) == approx(ledger.total())
+    assert len(browsers) == 2 and all(b.closed for b in browsers)
+
+
+def test_site_that_does_not_load_is_an_error_row(tmp_path, browsers):
+    with socket.socket() as s:  # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        dead = f"http://127.0.0.1:{s.getsockname()[1]}"
+    row = run_one(CART_ONLY, OPUS, dead, Ledger(tmp_path / "usage.json"), run_limit=0.50,
+                  call_model=finish_at_once)
+    assert (row.status, row.reason, row.passed, row.steps) == ("error", "Error", False, [])
+    assert browsers[0].closed
+
+
+def test_state_read_failure_is_unreadable(tmp_path, demo_url, browsers, monkeypatch):
+    def broken(self, expression):
+        raise PlaywrightError("Execution context was destroyed")
+
+    monkeypatch.setattr(TrackedBrowser, "evaluate", broken)
+    row = run_one(CART_ONLY, OPUS, demo_url, Ledger(tmp_path / "usage.json"), run_limit=0.50,
+                  call_model=finish_at_once)
+    assert (row.status, row.passed, row.reason) == ("finished", False, UNREADABLE)
