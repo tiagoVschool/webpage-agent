@@ -24,6 +24,7 @@ BENCH_RUN_LIMIT_USD = 0.50  # most one run may spend
 MIN_LEFT_USD = 0.05         # no new run starts with less than this left of the budget
 LIMIT_STATUSES = ("run_budget", "step_limit")
 LEDGER_ERROR = "ledger_error"  # run status when the ledger failed; run_bench then raises BenchStopped
+STOP_STATUSES = (LEDGER_ERROR, "total_budget")  # the bench stopped; not a verdict on the model
 
 
 class BenchStopped(Exception):
@@ -212,11 +213,13 @@ def _table(header: list[str], body: list[list[str]]) -> list[str]:
 
 def summarize(rows: list[RunRow], models: list[str]) -> str:
     """The comparison table. Only (task, repeat) pairs that every model ran count, so a stopped
-    bench never compares one model's easy tasks against another's hard ones."""
+    bench never compares one model's easy tasks against another's hard ones. A row that records
+    a stop (total budget, ledger error) is not a model's attempt, so its pair is incomplete."""
     seen = {(r.task, r.repeat) for r in rows if r.model in models}
-    complete = {p for p in seen if all(any(r.model == m and (r.task, r.repeat) == p for r in rows)
+    attempts = [r for r in rows if r.model in models and r.status not in STOP_STATUSES]
+    complete = {p for p in seen if all(any(r.model == m and (r.task, r.repeat) == p for r in attempts)
                                        for m in models)}
-    counted = [r for r in rows if r.model in models and (r.task, r.repeat) in complete]
+    counted = [r for r in attempts if (r.task, r.repeat) in complete]
     lines: list[str] = []
     if counted:
         body = []
@@ -355,10 +358,13 @@ def main(argv: list[str] | None = None, *, runner=run_one, call_model=call_model
         print(f"[{len(rows)}/{count}] {row.model} {row.task} r{row.repeat}: {verdict} ({row.reason}) "
               f"{_money(row.cost_usd)}", flush=True)
 
-    store, store_url = start_demo_server(port=0)
-    music, music_url = start_static_server(BENCH_SITES_DIR / "music", port=0)
+    servers = []
     code = 0
     try:
+        store, store_url = start_demo_server(port=0)
+        servers.append(store)
+        music, music_url = start_static_server(BENCH_SITES_DIR / "music", port=0)
+        servers.append(music)
         run_bench(tasks, specs, args.repeat, args.budget, ledger,
                   {"store": store_url, "music": music_url}, rows, out_path=out_path, runner=runner,
                   on_row=progress)
@@ -369,7 +375,7 @@ def main(argv: list[str] | None = None, *, runner=run_one, call_model=call_model
         print("\nInterrupted.")
         code = 130
     finally:
-        for server in (store, music):
+        for server in servers:
             server.shutdown()
             server.server_close()
     print()

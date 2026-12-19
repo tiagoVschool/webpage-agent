@@ -493,3 +493,26 @@ def test_main_check_models(tmp_path, monkeypatch, capsys):
     code, _ = run_main(tmp_path, ["--check-models", "--models", "opus", "--yes"], monkeypatch,
                        call_model=accepting_call)
     assert code == 0
+
+
+def test_summary_leaves_out_stop_rows():
+    for status in ("total_budget", "ledger_error"):
+        rows = [srow("opus", "t1"), srow("haiku", "t1", passed=False, status=status)]
+        text = bench.summarize(rows, ["opus", "haiku"])
+        assert "Incomplete (not counted): t1 r1" in text
+        assert not any(line.startswith("t1") for line in text.splitlines())
+
+
+def test_main_shuts_down_first_server_when_second_fails(tmp_path, monkeypatch):
+    stopped = []
+    server = SimpleNamespace(shutdown=lambda: stopped.append("shutdown"),
+                             server_close=lambda: stopped.append("close"))
+    monkeypatch.setattr(bench, "start_demo_server", lambda port=0: (server, "http://127.0.0.1:1"))
+
+    def broken(directory, port=0):
+        raise FileNotFoundError("no music site")
+    monkeypatch.setattr(bench, "start_static_server", broken)
+    with pytest.raises(FileNotFoundError):
+        bench.main(["--tasks", "store-eggs", "--yes"], runner=FakeRunner(),
+                   ledger_path=tmp_path / "usage.json", results_dir=tmp_path / "results")
+    assert stopped == ["shutdown", "close"]
