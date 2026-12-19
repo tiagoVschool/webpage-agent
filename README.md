@@ -33,7 +33,7 @@ flowchart LR
 
 Every step is written to a local log (tool, element, result, site), without page text or anything you type.
 
-632 automated tests (487 in Python, 145 for the extension) cover the safety guards, the benchmark's task checks and runner, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
+647 automated tests (502 in Python, 145 for the extension) cover the safety guards, the benchmark's task checks and runner, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
 
 ## Setup (Windows)
 
@@ -112,9 +112,13 @@ Options:
 
 Before anything is spent it prints the number of runs and a rough cost, then asks `Start? [y/N]`. The budget is a cap for the whole invocation. Each run is also limited to 50 tool calls and $0.50. The benchmark's spend is written to the same ledger as the app's, so it counts toward the $20 limit.
 
-The table counts only tasks that every model finished, so a stopped benchmark never sets one model's easy tasks against another's hard ones. A run that hit the tool-call or dollar limit is not a pass; the table counts those in a separate `limit` column. Pairs left out because a model didn't run them are listed under the table.
+The table counts only tasks that every model ran, so a stopped benchmark never sets one model's easy tasks against another's hard ones. A run that hit the tool-call or dollar limit is not a pass, even if the site ended up right; the `limit` column counts those runs. Runs that failed outside the model (an API error, a crash) or were stopped by the app's $20 limit are left out, and their tasks are listed under the table as incomplete. Three such failures in a row stop the benchmark.
 
-Each run adds one JSON line to a file in `bench_results\`. That folder is not committed.
+Each run adds one JSON line to a file in `bench_results\`. That folder is not committed. To print a file's table again, without running or spending anything:
+
+```
+.venv\Scripts\python -m webpage_agent.bench --report bench_results\<file>.jsonl
+```
 
 ## Chrome extension
 
