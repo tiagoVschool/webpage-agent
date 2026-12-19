@@ -22,7 +22,7 @@ DEFAULT_ANSWER = "Use your best judgment."
 BENCH_MAX_STEPS = 50        # tool calls per run
 BENCH_RUN_LIMIT_USD = 0.50  # most one run may spend
 MIN_LEFT_USD = 0.05         # no new run starts with less than this left of the budget
-LIMIT_STATUSES = ("run_budget", "step_limit")
+LIMIT_STATUSES = {"run_budget": "the run's spending limit", "step_limit": "the step limit"}  # never a pass
 LEDGER_ERROR = "ledger_error"  # run status when the ledger failed; run_bench then raises BenchStopped
 STOP_STATUSES = (LEDGER_ERROR, "total_budget")  # the bench stopped; not a verdict on the model
 
@@ -129,6 +129,7 @@ def _read_state(browser: Browser, site: str) -> dict | None:
 def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *, run_limit: float,
             call_model=call_model_default, max_steps: int = BENCH_MAX_STEPS) -> RunRow:
     """One run in a fresh headless browser, scored from the site's end state, finished or not.
+    A run stopped by a limit is never a pass; its reason says which limit and how the end state was.
 
     A ledger failure becomes status LEDGER_ERROR (reason: what failed); any other exception from
     the run or the check becomes status "error". The cost counts every paid call, even one the
@@ -149,6 +150,9 @@ def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *,
                            max_steps=max_steps, run_limit=run_limit, model=model)
         status, tool_calls = result.status, result.tool_calls
         passed, reason = task.check(_read_state(browser, task.site), io.interaction)
+        if status in LIMIT_STATUSES:  # a run stopped by a limit is not a pass, whatever the end state
+            stopped = f"stopped at {LIMIT_STATUSES[status]}"
+            passed, reason = False, f"{stopped} (end state was right)" if passed else f"{stopped}: {reason}"
     except BenchStopped as e:
         status, passed, reason = LEDGER_ERROR, False, str(e)
     except Exception as e:

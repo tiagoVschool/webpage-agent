@@ -246,10 +246,23 @@ def test_run_one_end_to_end(tmp_path, demo_url, browsers):
     assert len(browsers) == 2 and all(b.closed for b in browsers)
 
 
-def test_unfinished_run_is_still_checked(tmp_path, demo_url, browsers):
-    row = run_one(CART_ONLY, HAIKU, demo_url, Ledger(tmp_path / "usage.json"), run_limit=0.50,
-                  call_model=CartOnlyPlayer(demo_url), max_steps=3)
-    assert row.passed and row.status == "step_limit" and row.limit_hit and row.tool_calls == 3
+def test_run_stopped_by_a_limit_is_not_a_pass(tmp_path, demo_url, browsers):
+    ledger = Ledger(tmp_path / "usage.json")
+    row = run_one(CART_ONLY, HAIKU, demo_url, ledger, run_limit=0.50,
+                  call_model=CartOnlyPlayer(demo_url), max_steps=3)  # the cart is right; no finish
+    assert (row.passed, row.status, row.limit_hit, row.tool_calls) == (False, "step_limit", True, 3)
+    assert row.reason == "stopped at the step limit (end state was right)"
+
+    row = run_one(CART_ONLY, HAIKU, demo_url, ledger, run_limit=0.50,
+                  call_model=CartOnlyPlayer(demo_url), max_steps=1)
+    assert (row.passed, row.status, row.limit_hit) == (False, "step_limit", True)
+    assert row.reason == "stopped at the step limit: cart has nothing, expected eggs-brown Half dozen x1"
+
+    row = run_one(CART_ONLY, HAIKU, demo_url, ledger, run_limit=0.0001,  # one Haiku call costs more
+                  call_model=CartOnlyPlayer(demo_url))
+    assert (row.passed, row.status, row.limit_hit) == (False, "run_budget", True)
+    assert row.reason == ("stopped at the run's spending limit: "
+                          "cart has nothing, expected eggs-brown Half dozen x1")
 
 
 def test_runner_exception_is_a_row(tmp_path, demo_url, browsers):
