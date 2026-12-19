@@ -657,6 +657,28 @@ def test_main_progress_line_shows_the_status(tmp_path, monkeypatch, capsys):
     assert "[1/1] haiku store-eggs r1: FAIL api_error (API call failed: overloaded) $0.00" in out
 
 
+def test_main_report_rebuilds_the_table_from_a_results_file(tmp_path, monkeypatch, capsys):
+    rows = [srow("haiku", "t1"), srow("opus", "t1", passed=False), srow("haiku", "t2"),
+            srow("opus", "t2", status="api_error")]
+    results = tmp_path / "old.jsonl"
+    results.write_text("".join(json.dumps(asdict(r)) + "\n" for r in rows) + "\n", encoding="utf-8")
+    (tmp_path / "usage.json").write_text("not json", encoding="utf-8")  # a ledger check would refuse
+
+    def never(*args, **kwargs):
+        raise AssertionError("--report must not run, call, serve or ask anything")
+    monkeypatch.setattr(bench, "start_demo_server", never)
+    monkeypatch.setattr(bench, "start_static_server", never)
+    code = bench.main(["--report", str(results)], runner=never, call_model=never,
+                      ledger_path=tmp_path / "usage.json", results_dir=tmp_path / "results", input_fn=never)
+    assert code == 0
+    assert capsys.readouterr().out == bench.summarize(rows, ["haiku", "opus"]) + "\n"  # first-seen order
+    assert "Incomplete (not counted): t2 r1" in bench.summarize(rows, ["haiku", "opus"])
+    assert not (tmp_path / "results").exists()
+
+    code = bench.main(["--report", str(tmp_path / "missing.jsonl")], ledger_path=tmp_path / "usage.json")
+    assert code == 2 and "Could not read" in capsys.readouterr().out
+
+
 def test_main_shuts_down_first_server_when_second_fails(tmp_path, monkeypatch):
     stopped = []
     server = SimpleNamespace(shutdown=lambda: stopped.append("shutdown"),

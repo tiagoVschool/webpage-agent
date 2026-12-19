@@ -343,6 +343,7 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, list[ModelSpec],
     parser.add_argument("--budget", type=float, default=DEFAULT_BUDGET_USD)
     parser.add_argument("--yes", action="store_true")
     parser.add_argument("--check-models", action="store_true")
+    parser.add_argument("--report", metavar="FILE")
     args = parser.parse_args(argv)
     names = [n.strip() for n in args.models.split(",") if n.strip()]
     unknown = [n for n in names if n not in MODELS]
@@ -358,11 +359,25 @@ def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, list[ModelSpec],
     return args, [MODELS[n] for n in names], tasks
 
 
+def _report(path: Path) -> int:
+    """Print the table for a results file again: no API call, no server, no ledger, no question."""
+    try:
+        rows = [RunRow(**json.loads(line))
+                for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, ValueError, TypeError) as e:
+        print(f"Could not read {path}: {e}")
+        return 2
+    print(summarize(rows, list(dict.fromkeys(r.model for r in rows))))  # models in first-seen order
+    return 0
+
+
 def main(argv: list[str] | None = None, *, runner=run_one, call_model=call_model_default,
          ledger_path: Path = LEDGER_PATH, results_dir: Path = BENCH_RESULTS_DIR, input_fn=input) -> int:
     if hasattr(sys.stdout, "reconfigure"):  # the table uses characters some code pages lack
         sys.stdout.reconfigure(errors="replace")
     args, specs, tasks = _parse(argv)
+    if args.report:
+        return _report(Path(args.report))
     names = [s.name for s in specs]
 
     ledger = Ledger(ledger_path)
