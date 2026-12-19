@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from playwright.sync_api import expect
@@ -56,8 +57,10 @@ def test_seeded_state(music):
     count = lambda **kw: [x for x in cat if all(x[k] == v for k, v in kw.items())]
     assert {x["title"] for x in count(genre="jazz")} == {"Blue Hour Waltz", "Smoke Rings", "Late Tram", "Copper Moon"}
     assert len(count(genre="jazz")) == 4
-    assert len(count(title="Harbor Lights")) == 4
-    assert len(count(title="Velvet Static")) >= 2 and len(count(title="June Arcade")) >= 2
+    assert len(count(artist="Harbor Lights")) == 4
+    assert len(count(artist="Velvet Static")) >= 2 and len(count(artist="June Arcade")) >= 2
+    titles = [x["title"] for x in cat]
+    assert len(titles) == len(set(titles))
     for title in ("Glass Orchard", "Tidewater", "Static Bloom"):
         assert count(title=title)
     for genre, n in (("rock", 5), ("lo-fi", 7), ("synthwave", 5), ("folk", 4)):
@@ -96,12 +99,11 @@ def test_add_and_remove_on_playlist_page(music):
     box = music.get_by_role("searchbox", name="Search for songs to add")
     box.fill("Harbor Lights")
     box.press("Enter")
-    adds = music.get_by_role("button", name="Add Harbor Lights")
-    expect(adds).to_have_count(4)
-    adds.nth(0).click()
-    adds.nth(1).click()
+    expect(music.get_by_role("button", name=re.compile("^Add "))).to_have_count(4)
+    music.get_by_role("button", name="Add Fog Signal").click()
+    music.get_by_role("button", name="Add Pier Nine").click()
     assert len(state(music)["playlists"][1]["songs"]) == 2
-    music.get_by_role("button", name="More options for Harbor Lights").first.dispatch_event("pointerdown")
+    music.get_by_role("button", name="More options for Pier Nine").dispatch_event("pointerdown")
     music.get_by_role("menuitem", name="Remove from this playlist").click()
     expect(music.locator("#songs .row")).to_have_count(1)
     assert len(state(music)["playlists"][1]["songs"]) == 1
