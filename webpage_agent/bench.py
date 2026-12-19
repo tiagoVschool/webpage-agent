@@ -9,7 +9,7 @@ from playwright.sync_api import Error as PlaywrightError
 from webpage_agent.agent import call_model_default, run_agent
 from webpage_agent.bench_tasks import STATE_JS, BenchTask, Interaction
 from webpage_agent.browser import Browser
-from webpage_agent.ledger import Ledger
+from webpage_agent.ledger import Ledger, LedgerError
 from webpage_agent.models import ModelSpec
 from webpage_agent.tools import ToolExecutor, ToolOutcome
 
@@ -18,6 +18,34 @@ BENCH_MAX_STEPS = 50        # tool calls per run
 BENCH_RUN_LIMIT_USD = 0.50  # most one run may spend
 MIN_LEFT_USD = 0.05         # no new run starts with less than this left of the budget
 LIMIT_STATUSES = ("run_budget", "step_limit")
+LEDGER_ERROR = "ledger_error"  # run status when the ledger failed; run_bench then raises BenchStopped
+
+
+class BenchStopped(Exception):
+    """The bench can't go on: its spend can't be read from or recorded in the ledger."""
+
+
+class _RunLedger:
+    """The ledger as one run sees it: counts each amount toward the run's cost before recording it,
+    and turns a ledger failure into BenchStopped, since spend nobody can see must stop the bench."""
+
+    def __init__(self, ledger: Ledger):
+        self._ledger = ledger
+        self.cost = 0.0
+
+    def total(self) -> float:
+        try:
+            return self._ledger.total()
+        except (LedgerError, OSError) as e:
+            raise BenchStopped(f"could not read the ledger ({type(e).__name__}: {e})") from e
+
+    def add(self, amount: float) -> float:
+        self.cost += amount
+        try:
+            return self._ledger.add(amount)
+        except (LedgerError, OSError) as e:
+            raise BenchStopped(f"could not record a ${amount:.4f} call in the ledger "
+                               f"({type(e).__name__}: {e})") from e
 
 
 class BenchIO:
@@ -96,33 +124,33 @@ def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *,
             call_model=call_model_default, max_steps: int = BENCH_MAX_STEPS) -> RunRow:
     """One run in a fresh headless browser, scored from the site's end state, finished or not.
 
-    An exception from the run or the check becomes status "error"; the browser is always closed.
+    A ledger failure becomes status LEDGER_ERROR (reason: what failed); any other exception from
+    the run or the check becomes status "error". The cost counts every paid call, even one the
+    ledger failed to record. The browser is always closed.
     """
     started = time.monotonic()
     url = base_url + task.path
     io = BenchIO(task)
+    run_ledger = _RunLedger(ledger)
     steps: list[dict] = []
-    cost, tool_calls = 0.0, 0
-
-    def on_cost(run_cost, _total):  # keeps the spend known even if the run later raises
-        nonlocal cost
-        cost = run_cost
-
+    tool_calls = 0
     browser = Browser(headless=True)
     try:
         browser.start(url)
         executor = RecordingExecutor(ToolExecutor(browser, io, url, task.goal))
         steps = executor.steps
-        result = run_agent(task.goal, url, executor, io, ledger, call_model=call_model,
-                           max_steps=max_steps, run_limit=run_limit, on_cost=on_cost, model=model)
+        result = run_agent(task.goal, url, executor, io, run_ledger, call_model=call_model,
+                           max_steps=max_steps, run_limit=run_limit, model=model)
         status, tool_calls = result.status, result.tool_calls
         passed, reason = task.check(_read_state(browser, task.site), io.interaction)
+    except BenchStopped as e:
+        status, passed, reason = LEDGER_ERROR, False, str(e)
     except Exception as e:
         status, passed, reason = "error", False, type(e).__name__
     finally:
         browser.close()
     return RunRow(model=model.name, task=task.id, repeat=1, passed=passed, reason=reason,
-                  status=status, tool_calls=tool_calls, cost_usd=cost,
+                  status=status, tool_calls=tool_calls, cost_usd=run_ledger.cost,
                   seconds=round(time.monotonic() - started, 2), limit_hit=status in LIMIT_STATUSES,
                   questions=io.interaction.questions,
                   confirms=io.interaction.order_confirms + io.interaction.change_confirms,
@@ -135,7 +163,8 @@ def run_bench(tasks: list[BenchTask], models: list[ModelSpec], repeat: int, budg
     """Run repeat -> task -> model within `budget`, adding each row to `rows` and to `out_path`.
 
     Stops before a run when less than MIN_LEFT_USD is left, and after a run that hit the app's
-    total spending limit.
+    total spending limit. Raises BenchStopped (its message is the row's reason) after recording a
+    LEDGER_ERROR row: spend the ledger can't see must not continue.
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,6 +183,8 @@ def run_bench(tasks: list[BenchTask], models: list[ModelSpec], repeat: int, budg
                     out.write(json.dumps(asdict(row), ensure_ascii=False) + "\n")
                 if on_row:
                     on_row(row)
+                if row.status == LEDGER_ERROR:
+                    raise BenchStopped(row.reason)
                 if row.status == "total_budget":
                     return rows
     return rows

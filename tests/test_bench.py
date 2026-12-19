@@ -9,7 +9,8 @@ from pytest import approx
 
 from tests.helpers import find_id
 from webpage_agent import bench
-from webpage_agent.bench import DEFAULT_ANSWER, BenchIO, RecordingExecutor, RunRow, run_bench, run_one
+from webpage_agent.bench import (DEFAULT_ANSWER, BenchIO, BenchStopped, RecordingExecutor, RunRow, run_bench,
+                                 run_one)
 from webpage_agent.bench_tasks import TASKS, UNREADABLE, BenchTask
 from webpage_agent.browser import Browser
 from webpage_agent.ledger import Ledger
@@ -288,3 +289,52 @@ def test_state_read_failure_is_unreadable(tmp_path, demo_url, browsers, monkeypa
     row = run_one(CART_ONLY, OPUS, demo_url, Ledger(tmp_path / "usage.json"), run_limit=0.50,
                   call_model=finish_at_once)
     assert (row.status, row.passed, row.reason) == ("finished", False, UNREADABLE)
+
+
+class LockedLedger(Ledger):
+    """Records the first `ok_adds` amounts, then can't write usage.json (e.g. another process has it open)."""
+
+    def __init__(self, path, ok_adds):
+        super().__init__(path)
+        self.ok_adds = ok_adds
+
+    def add(self, amount):
+        if self.ok_adds == 0:
+            raise PermissionError("usage.json is in use by another process")
+        self.ok_adds -= 1
+        return super().add(amount)
+
+
+def keep_reading(params):
+    return tool_reply("read_page", {})
+
+
+def ledger_bench(tmp_path, ledger, demo_url, call_model):
+    def runner(task, model, base_url, ledger, *, run_limit):
+        return run_one(task, model, base_url, ledger, run_limit=run_limit, call_model=call_model)
+
+    rows: list[RunRow] = []
+    out = tmp_path / "run.jsonl"
+    with pytest.raises(BenchStopped) as stopped:
+        run_bench([CART_ONLY], [OPUS, HAIKU], 1, 2.00, ledger, {"store": demo_url}, rows,
+                  out_path=out, runner=runner)
+    assert len(rows) == 1 and json_lines(out) == [asdict(rows[0])]  # the bench stopped after this run
+    return rows[0], str(stopped.value)
+
+
+def test_ledger_write_failure_stops_the_bench(tmp_path, demo_url, browsers):
+    ledger = LockedLedger(tmp_path / "usage.json", ok_adds=1)
+    row, message = ledger_bench(tmp_path, ledger, demo_url, keep_reading)
+    assert (row.status, row.passed, row.reason) == ("ledger_error", False, message)
+    assert "PermissionError" in message and "$0.0060" in message  # names the unrecorded call
+    assert ledger.total() == approx(0.006) and row.cost_usd == approx(0.012)  # both paid calls
+    assert len(browsers) == 1 and browsers[0].closed
+
+
+def test_unreadable_ledger_stops_the_bench_before_any_call(tmp_path, demo_url, browsers):
+    (tmp_path / "usage.json").write_text("{not json", encoding="utf-8")
+    calls = []
+    row, message = ledger_bench(tmp_path, Ledger(tmp_path / "usage.json"), demo_url, calls.append)
+    assert (row.status, row.cost_usd, calls) == ("ledger_error", 0.0, [])
+    assert "LedgerError" in message
+    assert len(browsers) == 1 and browsers[0].closed
