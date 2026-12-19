@@ -269,6 +269,92 @@ def test_run_one_end_to_end(tmp_path, demo_url, browsers):
     assert len(browsers) == 2 and all(b.closed for b in browsers)
 
 
+class BackOutPlayer(CartOnlyPlayer):
+    """Plays store-cart-only correctly, then goes back twice: past the start page, to about:blank."""
+
+    def __init__(self, base_url):
+        super().__init__(base_url)
+        self.moves = ["go", "size", "add", "back", "back", "finish"]
+
+    def __call__(self, params):
+        if self.moves[0] == "back":
+            self.moves.pop(0)
+            return tool_reply("go_back", {})
+        return super().__call__(params)
+
+
+def test_run_that_ends_off_the_site_is_read_on_the_start_page(tmp_path, demo_url, browsers, monkeypatch):
+    read_at = []
+    real_read = bench._read_state
+
+    def spy(browser, site):
+        read_at.append(browser.url)
+        return real_read(browser, site)
+    monkeypatch.setattr(bench, "_read_state", spy)
+    row = run_one(CART_ONLY, HAIKU, demo_url, Ledger(tmp_path / "usage.json"), run_limit=0.50,
+                  call_model=BackOutPlayer(demo_url))
+    assert row.passed and row.reason == "ok", row
+    assert read_at == [f"{demo_url}/index.html"]  # the run ended on about:blank
+    assert row.tool_calls == 6  # reopening the start page is the harness's, not a tool call
+    assert [s["tool"] for s in row.steps] == ["read_page", "go_to", "select_option", "click",
+                                              "go_back", "go_back", "finish"]
+
+
+class PageWithoutState:
+    """A Browser stand-in on the site's own origin whose page has no app (e.g. a 404 page)
+    until the start page is opened again."""
+
+    def __init__(self, url, states):
+        self.url, self.states, self.opened = url, list(states), []
+
+    def evaluate(self, expression):
+        return self.states.pop(0)
+
+    def go_to(self, url):
+        self.opened.append(url)
+        self.url = url
+
+
+def test_unreadable_state_on_the_site_is_read_again_on_the_start_page():
+    good = {"state": {"playlists": []}, "songs": [{"id": 0}]}
+    for bad in (None, {"state": None, "songs": [{"id": 0}]}, {"state": {"playlists": []}, "songs": []}):
+        page = PageWithoutState("http://music.test/missing.html", [bad, good])
+        assert bench._end_state(page, "music", "http://music.test/index.html", "http://music.test") == good
+        assert page.opened == ["http://music.test/index.html"]
+    for bad in ({"cart": None, "orders": []}, {"cart": [], "orders": None}):
+        page = PageWithoutState("http://store.test/x.html", [bad, {"cart": [], "orders": []}])
+        assert bench._end_state(page, "store", "http://store.test/index.html", "http://store.test")
+        assert page.opened == ["http://store.test/index.html"]
+    page = PageWithoutState("http://store.test/cart.html", [{"cart": [], "orders": []}])
+    assert bench._end_state(page, "store", "http://store.test/index.html", "http://store.test")
+    assert page.opened == []  # readable on the site: read where the run ended
+    page = PageWithoutState("http://store.test:8080/index.html", [{"cart": [], "orders": []}])
+    bench._end_state(page, "store", "http://store.test/index.html", "http://store.test")
+    assert page.opened == ["http://store.test/index.html"]  # another port is another site
+
+
+class CloseFails(TrackedBrowser):
+    """Closes the real browser, then raises, as when Ctrl+C has also reached the Playwright driver."""
+
+    def close(self):
+        super().close()
+        raise PlaywrightError("Connection closed while reading from the driver")
+
+
+def test_close_error_never_masks_the_run(tmp_path, demo_url, monkeypatch):
+    TrackedBrowser.made = []
+    monkeypatch.setattr(bench, "Browser", CloseFails)
+    ledger = Ledger(tmp_path / "usage.json")
+    row = run_one(CART_ONLY, OPUS, demo_url, ledger, run_limit=0.50, call_model=finish_at_once)
+    assert row.status == "finished" and "cart" in row.reason  # scored as usual
+
+    def ctrl_c(params):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        run_one(CART_ONLY, OPUS, demo_url, ledger, run_limit=0.50, call_model=ctrl_c)
+    assert len(TrackedBrowser.made) == 2 and all(b.closed for b in TrackedBrowser.made)
+
+
 def test_run_stopped_by_a_limit_is_not_a_pass(tmp_path, demo_url, browsers):
     ledger = Ledger(tmp_path / "usage.json")
     row = run_one(CART_ONLY, HAIKU, demo_url, ledger, run_limit=0.50,

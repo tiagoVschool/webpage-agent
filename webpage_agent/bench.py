@@ -139,6 +139,32 @@ def _read_state(browser: Browser, site: str) -> dict | None:
         return None
 
 
+def _on_site(url: str, base_url: str) -> bool:
+    base = base_url.rstrip("/")
+    return url == base or url.startswith(base + "/")
+
+
+def _unreadable(site: str, state) -> bool:
+    """No state to score: no page, the site's storage unreachable, or (music) no app on the page."""
+    if not isinstance(state, dict):
+        return True
+    if site == "store":
+        return state.get("cart") is None or state.get("orders") is None
+    return state.get("state") is None or not state.get("songs")
+
+
+def _end_state(browser: Browser, site: str, start_url: str, base_url: str) -> dict | None:
+    """The site's state where the run ended. A run can end off the site's pages (go_back from
+    the start page reaches about:blank; a 404 page has no app), so then the start page is opened
+    again and read: the harness does this, not the agent, and neither site's state changes."""
+    if _on_site(browser.url, base_url):
+        state = _read_state(browser, site)
+        if not _unreadable(site, state):
+            return state
+    browser.go_to(start_url)
+    return _read_state(browser, site)
+
+
 def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *, run_limit: float,
             call_model=call_model_default, max_steps: int = BENCH_MAX_STEPS) -> RunRow:
     """One run in a fresh headless browser, scored from the site's end state, finished or not.
@@ -166,7 +192,7 @@ def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *,
         if status in FAULT_STATUSES:
             passed, reason = False, f"{status}: {_brief(result.summary)}"
         else:
-            passed, reason = task.check(_read_state(browser, task.site), io.interaction)
+            passed, reason = task.check(_end_state(browser, task.site, url, base_url), io.interaction)
         if status in LIMIT_STATUSES:  # a run stopped by a limit is not a pass, whatever the end state
             stopped = f"stopped at {LIMIT_STATUSES[status]}"
             passed, reason = False, f"{stopped} (end state was right)" if passed else f"{stopped}: {reason}"
@@ -175,7 +201,10 @@ def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *,
     except Exception as e:
         status, passed, reason = "error", False, f"error: {type(e).__name__}: {_brief(e)}"
     finally:
-        browser.close()
+        try:
+            browser.close()
+        except Exception:  # e.g. Ctrl+C also reached the Playwright driver: keep the run's own outcome
+            pass
     return RunRow(model=model.name, task=task.id, repeat=1, passed=passed, reason=reason,
                   status=status, tool_calls=tool_calls, cost_usd=run_ledger.cost,
                   seconds=round(time.monotonic() - started, 2), limit_hit=status in LIMIT_STATUSES,
