@@ -25,6 +25,8 @@ HEADED_BROWSER_CHANNELS = ("msedge", "chrome", None)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEMO_SITE_DIR = PROJECT_ROOT / "demo_site"
+BENCH_SITES_DIR = PROJECT_ROOT / "bench_sites"
+BENCH_RESULTS_DIR = PROJECT_ROOT / "bench_results"
 LEDGER_PATH = PROJECT_ROOT / "usage.json"
 PAGE_TOOLS_PATH = Path(__file__).parent / "page_tools.js"
 

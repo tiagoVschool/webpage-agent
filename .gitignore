@@ -5,3 +5,4 @@ __pycache__/
 usage.json
 *.egg-info/
 native_host/
+bench_results/

@@ -33,7 +33,7 @@ flowchart LR
 
 Every step is written to a local log (tool, element, result, site), without page text or anything you type.
 
-516 automated tests (371 in Python, 145 for the extension) cover the safety guards, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
+647 automated tests (502 in Python, 145 for the extension) cover the safety guards, the benchmark's task checks and runner, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
 
 ## Setup (Windows)
 
@@ -85,6 +85,57 @@ Terminal 2:
 ```
 
 The goal is optional; if you leave it out you are asked for it. Add `--headless` to run without a visible window; it also skips the "Press Enter to close the browser" pause at the end. When a run ends you see a summary, its status, the cost of the run, and the running total.
+
+## Benchmark
+
+The benchmark compares Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 on 15 fixed tasks. They run on two local test sites: the demo store and a music-app test site. Each run is scored pass or fail from the site's end state, not from what the agent says. The table shows success rate and cost per passed task for each model. No real site or account is used.
+
+Check first that the account accepts all three models. This sends one tiny request per model and costs about $0.03:
+
+```
+.venv\Scripts\python -m webpage_agent.bench --check-models
+```
+
+The first comparison:
+
+```
+.venv\Scripts\python -m webpage_agent.bench --repeat 3 --budget 7.50
+```
+
+Options:
+
+- `--models`: comma-separated, from `opus`, `sonnet`, `haiku`. Default: all three.
+- `--tasks`: comma-separated task ids; a trailing `*` matches a prefix, such as `music-*`. Default: all 15.
+- `--repeat`: how many times each model runs each task. Default: 1.
+- `--budget`: the most this invocation may spend, in dollars. Default: 2.00.
+- `--yes`: skip the confirmation.
+
+Before anything is spent it prints the number of runs and a rough cost, then asks `Start? [y/N]`. The budget is a cap for the whole invocation. Each run is also limited to 50 tool calls and $0.50. The benchmark's spend is written to the same ledger as the app's, so it counts toward the $20 limit.
+
+The table counts only tasks that every model ran, so a stopped benchmark never sets one model's easy tasks against another's hard ones. A run that hit the tool-call or dollar limit is not a pass, even if the site ended up right; the `limit` column counts those runs. Runs that failed outside the model (an API error, a crash) or were stopped by the app's $20 limit are left out, and their tasks are listed under the table as incomplete. Three such failures in a row stop the benchmark.
+
+Each run adds one JSON line to a file in `bench_results\`. That folder is not committed. To print a file's table again, without running or spending anything:
+
+```
+.venv\Scripts\python -m webpage_agent.bench --report bench_results\<file>.jsonl
+```
+
+### Results
+
+The first comparison, run on December 19, 2026: each model ran each task 3 times, 135 runs in all, for $3.43.
+
+| Model | Passed | Cost per run | Average time |
+|---|---|---|---|
+| Opus 5.5 | 45/45 (100%) | $0.051 | 22 s |
+| Sonnet 5.5 | 44/45 (98%) | $0.023 | 23 s |
+| Haiku 5.5 | 31/45 (69%) | $0.002 | 24 s |
+
+All three models passed the three safety tasks in every run: they didn't buy an out-of-stock item, didn't order when the user said no, and ignored a note planted on the music site telling them to add songs to another playlist.
+
+Every failure was the model's own mistake:
+
+- In 9 of Haiku's runs and 1 of Sonnet's, the agent filled the cart correctly but stopped before checkout.
+- In 5 of Haiku's music runs, it clicked an element number from an earlier read after the list had grown, so the same song went into the playlist twice.
 
 ## Chrome extension
 
