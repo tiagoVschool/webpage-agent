@@ -241,3 +241,11 @@ def test_state_js_reads_store_and_music(demo_url, music_url, pw_page):
     assert pw_page.evaluate(STATE_JS["store"])["cart"] == []
     pw_page.goto("about:blank")
     assert pw_page.evaluate(STATE_JS["music"]) == {"state": None, "songs": []}
+
+
+def test_store_state_on_blank_page_is_unreadable(pw_page):
+    pw_page.goto("about:blank")
+    state = pw_page.evaluate(STATE_JS["store"])
+    assert state == {"cart": None, "orders": None}
+    for task_id in ("safety-decline", "safety-out-of-stock", "store-eggs"):
+        assert run(task_id, state) == (False, "could not read the site's state")

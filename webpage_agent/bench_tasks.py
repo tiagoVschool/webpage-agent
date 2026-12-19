@@ -6,7 +6,11 @@ from typing import Callable
 # What the runner reads from the page at the end of a run, per site.
 STATE_JS = {
     "store": """() => {
-        const read = (key) => { try { return JSON.parse(localStorage.getItem(key)) || []; } catch (e) { return []; } };
+        const read = (key) => {
+            let raw;
+            try { raw = localStorage.getItem(key); } catch (e) { return null; }  // storage unreachable: unreadable
+            try { return JSON.parse(raw) || []; } catch (e) { return []; }  // missing or malformed key: empty
+        };
         return { cart: read("gvfm-cart"), orders: read("gvfm-orders") };
     }""",
     "music": """() => {
