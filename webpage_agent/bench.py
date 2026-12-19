@@ -25,10 +25,23 @@ MIN_LEFT_USD = 0.05         # no new run starts with less than this left of the 
 LIMIT_STATUSES = {"run_budget": "the run's spending limit", "step_limit": "the step limit"}  # never a pass
 LEDGER_ERROR = "ledger_error"  # run status when the ledger failed; run_bench then raises BenchStopped
 STOP_STATUSES = (LEDGER_ERROR, "total_budget")  # the bench stopped; not a verdict on the model
+FAULT_STATUSES = ("api_error", "error", "aborted")  # failed outside the model; not a verdict on it
+MAX_FAULTS_IN_A_ROW = 3  # then run_bench raises BenchStopped
 
 
 class BenchStopped(Exception):
-    """The bench can't go on: its spend can't be read from or recorded in the ledger."""
+    """The bench can't go on: its spend can't be read from or recorded in the ledger, or
+    runs keep failing outside the model."""
+
+
+def _brief(text) -> str:
+    """Error text for a reason: one line, at most 200 characters."""
+    return " ".join(str(text).split())[:200]
+
+
+def _detail(row: "RunRow") -> str:
+    """The row's reason without the status that a failure outside the model starts it with."""
+    return row.reason.removeprefix(f"{row.status}: ")
 
 
 class _RunLedger:
@@ -132,8 +145,9 @@ def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *,
     A run stopped by a limit is never a pass; its reason says which limit and how the end state was.
 
     A ledger failure becomes status LEDGER_ERROR (reason: what failed); any other exception from
-    the run or the check becomes status "error". The cost counts every paid call, even one the
-    ledger failed to record. The browser is always closed.
+    the run or the check becomes status "error". A failure outside the model (FAULT_STATUSES) is
+    not scored: its reason is "<status>: <error text>". The cost counts every paid call, even one
+    the ledger failed to record. The browser is always closed.
     """
     started = time.monotonic()
     url = base_url + task.path
@@ -149,14 +163,17 @@ def run_one(task: BenchTask, model: ModelSpec, base_url: str, ledger: Ledger, *,
         result = run_agent(task.goal, url, executor, io, run_ledger, call_model=call_model,
                            max_steps=max_steps, run_limit=run_limit, model=model)
         status, tool_calls = result.status, result.tool_calls
-        passed, reason = task.check(_read_state(browser, task.site), io.interaction)
+        if status in FAULT_STATUSES:
+            passed, reason = False, f"{status}: {_brief(result.summary)}"
+        else:
+            passed, reason = task.check(_read_state(browser, task.site), io.interaction)
         if status in LIMIT_STATUSES:  # a run stopped by a limit is not a pass, whatever the end state
             stopped = f"stopped at {LIMIT_STATUSES[status]}"
             passed, reason = False, f"{stopped} (end state was right)" if passed else f"{stopped}: {reason}"
     except BenchStopped as e:
         status, passed, reason = LEDGER_ERROR, False, str(e)
     except Exception as e:
-        status, passed, reason = "error", False, type(e).__name__
+        status, passed, reason = "error", False, f"error: {type(e).__name__}: {_brief(e)}"
     finally:
         browser.close()
     return RunRow(model=model.name, task=task.id, repeat=1, passed=passed, reason=reason,
@@ -174,11 +191,13 @@ def run_bench(tasks: list[BenchTask], models: list[ModelSpec], repeat: int, budg
 
     Stops before a run when less than MIN_LEFT_USD is left, and after a run that hit the app's
     total spending limit. Raises BenchStopped (its message is the row's reason) after recording a
-    LEDGER_ERROR row: spend the ledger can't see must not continue.
+    LEDGER_ERROR row: spend the ledger can't see must not continue. Raises BenchStopped too after
+    recording the MAX_FAULTS_IN_A_ROW-th failure outside the model in a row (e.g. the API is down).
     """
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     spent = 0.0
+    faults = 0
     for r in range(1, repeat + 1):
         for task in tasks:
             for model in models:
@@ -197,6 +216,10 @@ def run_bench(tasks: list[BenchTask], models: list[ModelSpec], repeat: int, budg
                     raise BenchStopped(row.reason)
                 if row.status == "total_budget":
                     return rows
+                faults = faults + 1 if row.status in FAULT_STATUSES else 0
+                if faults == MAX_FAULTS_IN_A_ROW:
+                    raise BenchStopped(f"{faults} runs in a row failed outside the model; the last was "
+                                       f"{row.status}: {_detail(row)}")
     return rows
 
 
@@ -218,9 +241,11 @@ def _table(header: list[str], body: list[list[str]]) -> list[str]:
 def summarize(rows: list[RunRow], models: list[str]) -> str:
     """The comparison table. Only (task, repeat) pairs that every model ran count, so a stopped
     bench never compares one model's easy tasks against another's hard ones. A row that records
-    a stop (total budget, ledger error) is not a model's attempt, so its pair is incomplete."""
+    a stop (total budget, ledger error) or a failure outside the model (API error, crash) is not
+    a model's attempt, so its pair is incomplete."""
     seen = {(r.task, r.repeat) for r in rows if r.model in models}
-    attempts = [r for r in rows if r.model in models and r.status not in STOP_STATUSES]
+    attempts = [r for r in rows
+                if r.model in models and r.status not in STOP_STATUSES + FAULT_STATUSES]
     complete = {p for p in seen if all(any(r.model == m and (r.task, r.repeat) == p for r in attempts)
                                        for m in models)}
     counted = [r for r in attempts if (r.task, r.repeat) in complete]
@@ -359,7 +384,9 @@ def main(argv: list[str] | None = None, *, runner=run_one, call_model=call_model
 
     def progress(row: RunRow) -> None:
         verdict = "PASS" if row.passed else "FAIL"
-        print(f"[{len(rows)}/{count}] {row.model} {row.task} r{row.repeat}: {verdict} ({row.reason}) "
+        if row.status != "finished":  # e.g. "FAIL step_limit", "FAIL api_error"
+            verdict += f" {row.status}"
+        print(f"[{len(rows)}/{count}] {row.model} {row.task} r{row.repeat}: {verdict} ({_detail(row)}) "
               f"{_money(row.cost_usd)}", flush=True)
 
     servers = []

@@ -1,6 +1,6 @@
 import json
 import socket
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import anthropic
@@ -104,14 +104,15 @@ def bench_task(id, site="music"):
     return BenchTask(id=id, site=site, path="/index.html", goal="g", check=lambda s, i: (True, "ok"))
 
 
-def make_row(task, model, cost=0.0, status="finished"):
-    return RunRow(model=model.name, task=task.id, repeat=1, passed=True, reason="ok", status=status,
+def make_row(task, model, cost=0.0, status="finished", reason="ok"):
+    return RunRow(model=model.name, task=task.id, repeat=1, passed=True, reason=reason, status=status,
                   tool_calls=1, cost_usd=cost, seconds=0.1, limit_hit=False, questions=[],
                   confirms=[], steps=[], narration=[])
 
 
 class FakeRunner:
-    """Stands in for run_one: records each call and returns a row costing `cost`."""
+    """Stands in for run_one: records each call and returns a row costing `cost`.
+    A row that failed outside the model has the reason "<status>: boom <n>" (n counts the calls)."""
 
     def __init__(self, cost=0.0, statuses=()):
         self.cost, self.statuses, self.calls = cost, list(statuses), []
@@ -119,7 +120,8 @@ class FakeRunner:
     def __call__(self, task, model, base_url, ledger, *, run_limit):
         self.calls.append((task.id, model.name, base_url, run_limit))
         status = self.statuses.pop(0) if self.statuses else "finished"
-        return make_row(task, model, self.cost, status)
+        reason = f"{status}: boom {len(self.calls)}" if status in ("api_error", "error", "aborted") else "ok"
+        return make_row(task, model, self.cost, status, reason)
 
 
 def bench_run(tmp_path, runner, tasks, models, repeat=1, budget=5.0, on_row=None):
@@ -160,6 +162,27 @@ def test_total_limit_stops(tmp_path):
     rows, out = bench_run(tmp_path, runner, [bench_task("t1"), bench_task("t2")], [OPUS, HAIKU])
     assert [row.status for row in rows] == ["finished", "total_budget"]
     assert len(runner.calls) == 2 and len(json_lines(out)) == 2
+
+
+def test_three_failures_outside_the_model_in_a_row_stop_the_bench(tmp_path):
+    tasks = [bench_task(f"t{n}") for n in range(1, 6)]
+    runner = FakeRunner(statuses=["finished", "api_error", "error", "aborted", "finished"])
+    rows: list[RunRow] = []
+    out = tmp_path / "run.jsonl"
+    with pytest.raises(BenchStopped) as stopped:
+        run_bench(tasks, [OPUS], 1, 5.0, Ledger(tmp_path / "usage.json"), URLS, rows,
+                  out_path=out, runner=runner)
+    assert [r.status for r in rows] == ["finished", "api_error", "error", "aborted"]
+    assert json_lines(out) == [asdict(r) for r in rows]  # the third one is written before the stop
+    message = str(stopped.value)
+    assert "aborted" in message and "boom 4" in message and "\n" not in message
+
+
+def test_two_failures_outside_the_model_then_a_normal_run_go_on(tmp_path):
+    tasks = [bench_task(f"t{n}") for n in range(1, 6)]
+    runner = FakeRunner(statuses=["api_error", "error", "finished", "api_error", "error"])
+    rows, out = bench_run(tmp_path, runner, tasks, [OPUS])
+    assert len(rows) == 5 and len(json_lines(out)) == 5
 
 
 def test_no_run_starts_under_five_cents(tmp_path):
@@ -280,7 +303,8 @@ def test_runner_exception_is_a_row(tmp_path, demo_url, browsers):
     run_bench([CART_ONLY], [OPUS, HAIKU], 1, 2.00, ledger, {"store": demo_url},
               rows, out_path=tmp_path / "run.jsonl", runner=runner)
     assert [(r.model, r.status, r.reason, r.passed) for r in rows] == [
-        ("opus", "error", "RuntimeError", False), ("haiku", "error", "RuntimeError", False)]
+        ("opus", "error", "error: RuntimeError: model exploded", False),
+        ("haiku", "error", "error: RuntimeError: model exploded", False)]
     assert [r.cost_usd for r in rows] == approx([0.006, 0.00015])  # spend before the error is kept
     assert sum(r.cost_usd for r in rows) == approx(ledger.total())
     assert len(browsers) == 2 and all(b.closed for b in browsers)
@@ -292,7 +316,25 @@ def test_site_that_does_not_load_is_an_error_row(tmp_path, browsers):
         dead = f"http://127.0.0.1:{s.getsockname()[1]}"
     row = run_one(CART_ONLY, OPUS, dead, Ledger(tmp_path / "usage.json"), run_limit=0.50,
                   call_model=finish_at_once)
-    assert (row.status, row.reason, row.passed, row.steps) == ("error", "Error", False, [])
+    assert (row.status, row.passed, row.steps) == ("error", False, [])
+    assert row.reason.startswith("error: Error: ") and "ERR_CONNECTION_REFUSED" in row.reason
+    assert "\n" not in row.reason and len(row.reason) <= len("error: Error: ") + 200
+    assert browsers[0].closed
+
+
+def overloaded(params):
+    raise anthropic.InternalServerError("Overloaded " + "x" * 300, response=httpx2.Response(
+        529, request=httpx2.Request("POST", "http://x")), body=None)
+
+
+def test_api_error_row_carries_the_error(tmp_path, demo_url, browsers, monkeypatch):
+    reads = []
+    monkeypatch.setattr(bench, "_read_state", lambda *a: reads.append(a))
+    row = run_one(CART_ONLY, OPUS, demo_url, Ledger(tmp_path / "usage.json"), run_limit=0.50,
+                  call_model=overloaded)
+    assert (row.status, row.passed, reads) == ("api_error", False, [])  # not scored from the page
+    assert row.reason.startswith("api_error: API call failed: Overloaded xxx")
+    assert len(row.reason) == len("api_error: ") + 200
     assert browsers[0].closed
 
 
@@ -508,12 +550,25 @@ def test_main_check_models(tmp_path, monkeypatch, capsys):
     assert code == 0
 
 
-def test_summary_leaves_out_stop_rows():
-    for status in ("total_budget", "ledger_error"):
-        rows = [srow("opus", "t1"), srow("haiku", "t1", passed=False, status=status)]
-        text = bench.summarize(rows, ["opus", "haiku"])
-        assert "Incomplete (not counted): t1 r1" in text
-        assert not any(line.startswith("t1") for line in text.splitlines())
+@pytest.mark.parametrize("status", ["total_budget", "ledger_error", "api_error", "error", "aborted"])
+def test_summary_leaves_out_stops_and_failures_outside_the_model(status):
+    rows = [srow("opus", "t1"), srow("haiku", "t1", passed=False, status=status),
+            srow("opus", "t2"), srow("haiku", "t2")]
+    text = bench.summarize(rows, ["opus", "haiku"])
+    assert "Incomplete (not counted): t1 r1" in text
+    assert not any(line.startswith("t1") for line in text.splitlines())
+    haiku = next(line for line in text.splitlines() if line.startswith("haiku"))
+    assert haiku.split()[1:3] == ["1", "1/1"]  # only t2 counts
+
+
+def test_main_progress_line_shows_the_status(tmp_path, monkeypatch, capsys):
+    def failing(task, model, url, ledger, *, run_limit):
+        row = make_row(task, model, status="api_error", reason="api_error: API call failed: overloaded")
+        return replace(row, passed=False)
+    run_main(tmp_path, ["--tasks", "store-eggs", "--models", "haiku", "--yes"], monkeypatch,
+             runner=failing)
+    out = capsys.readouterr().out
+    assert "[1/1] haiku store-eggs r1: FAIL api_error (API call failed: overloaded) $0.00" in out
 
 
 def test_main_shuts_down_first_server_when_second_fails(tmp_path, monkeypatch):
