@@ -1,16 +1,21 @@
 """Benchmark: a scripted user, a tool-step recorder, and the runner that scores each run."""
+import argparse
 import json
+import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+import anthropic
 from playwright.sync_api import Error as PlaywrightError
 
-from webpage_agent.agent import call_model_default, run_agent
-from webpage_agent.bench_tasks import STATE_JS, BenchTask, Interaction
+from webpage_agent.agent import build_request, call_model_default, run_agent
+from webpage_agent.bench_tasks import STATE_JS, TASKS, BenchTask, Interaction
 from webpage_agent.browser import Browser
-from webpage_agent.ledger import Ledger, LedgerError
-from webpage_agent.models import ModelSpec
+from webpage_agent.config import BENCH_RESULTS_DIR, BENCH_SITES_DIR, LEDGER_PATH, TOTAL_LIMIT_USD
+from webpage_agent.demo_server import start_demo_server, start_static_server
+from webpage_agent.ledger import Ledger, LedgerError, estimate_cost
+from webpage_agent.models import MODELS, ModelSpec
 from webpage_agent.tools import ToolExecutor, ToolOutcome
 
 DEFAULT_ANSWER = "Use your best judgment."
@@ -188,3 +193,190 @@ def run_bench(tasks: list[BenchTask], models: list[ModelSpec], repeat: int, budg
                 if row.status == "total_budget":
                     return rows
     return rows
+
+
+ROUGH_COST_PER_RUN = {"opus": 0.09, "sonnet": 0.05, "haiku": 0.003}  # USD, typical run
+CHECK_COST_PER_MODEL = 0.01  # a one-word reply
+DEFAULT_BUDGET_USD = 2.00
+
+
+def _money(x: float) -> str:
+    return f"${x:.2f}"
+
+
+def _table(header: list[str], body: list[list[str]]) -> list[str]:
+    widths = [max(len(r[i]) for r in [header, *body]) for i in range(len(header))]
+    return ["  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(r, widths)))
+            for r in [header, *body]]
+
+
+def summarize(rows: list[RunRow], models: list[str]) -> str:
+    """The comparison table. Only (task, repeat) pairs that every model ran count, so a stopped
+    bench never compares one model's easy tasks against another's hard ones."""
+    seen = {(r.task, r.repeat) for r in rows if r.model in models}
+    complete = {p for p in seen if all(any(r.model == m and (r.task, r.repeat) == p for r in rows)
+                                       for m in models)}
+    counted = [r for r in rows if r.model in models and (r.task, r.repeat) in complete]
+    lines: list[str] = []
+    if counted:
+        body = []
+        for m in models:
+            mine = [r for r in counted if r.model == m]
+            n, passed = len(mine), sum(r.passed for r in mine)
+            cost = sum(r.cost_usd for r in mine)
+            body.append([m, str(n), f"{passed}/{n}", f"{round(100 * passed / n)}%",
+                         str(sum(r.limit_hit for r in mine)),
+                         f"{sum(r.tool_calls for r in mine) / n:.1f}", _money(cost / n),
+                         _money(cost / passed) if passed else "—",
+                         f"{sum(r.seconds for r in mine) / n:.0f}"])
+        lines += _table(["model", "runs", "passed", "pass%", "limit", "calls", "$/run", "$/pass", "secs"],
+                        body)
+        lines.append("")
+        grid = []
+        for t in sorted({r.task for r in counted}, key=[r.task for r in counted].index):
+            cells = []
+            for m in models:
+                mine = [r for r in counted if r.task == t and r.model == m]
+                cells.append(f"{sum(r.passed for r in mine)}/{len(mine)}")
+            grid.append([t, *cells])
+        lines += _table(["task", *models], grid)
+    else:
+        lines.append("No runs completed for every model, so there is nothing to compare.")
+    dropped = sorted(seen - complete)
+    if dropped:
+        lines.append("")
+        lines.append("Incomplete (not counted): " + ", ".join(f"{t} r{r}" for t, r in dropped))
+    return "\n".join(lines)
+
+
+def check_models(models: list[ModelSpec], ledger: Ledger, *, call_model=call_model_default) -> dict[str, str]:
+    """Send each model one tiny request: "accepted", or the API error's message."""
+    result = {}
+    for spec in models:
+        try:
+            response = call_model(build_request([{"role": "user", "content": "Reply with the word ok."}], spec))
+        except anthropic.APIError as e:
+            result[spec.name] = e.message
+            continue
+        ledger.add(estimate_cost(response.usage, spec))
+        result[spec.name] = "accepted"
+    return result
+
+
+def _select_tasks(spec: str | None) -> list[BenchTask]:
+    if not spec:
+        return list(TASKS)
+    chosen: list[BenchTask] = []
+    for part in (p.strip() for p in spec.split(",") if p.strip()):
+        for t in TASKS:
+            if (t.id.startswith(part[:-1]) if part.endswith("*") else t.id == part) and t not in chosen:
+                chosen.append(t)
+    return chosen
+
+
+def _parse(argv: list[str] | None) -> tuple[argparse.Namespace, list[ModelSpec], list[BenchTask]]:
+    parser = argparse.ArgumentParser(prog="python -m webpage_agent.bench")
+    parser.add_argument("--models", default="opus,sonnet,haiku")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--tasks")
+    parser.add_argument("--budget", type=float, default=DEFAULT_BUDGET_USD)
+    parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--check-models", action="store_true")
+    args = parser.parse_args(argv)
+    names = [n.strip() for n in args.models.split(",") if n.strip()]
+    unknown = [n for n in names if n not in MODELS]
+    if not names or unknown:
+        parser.error(f"unknown model {', '.join(unknown) or '(none given)'}; choose from {', '.join(MODELS)}")
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    if not args.budget > 0:
+        parser.error("--budget must be more than 0")
+    tasks = _select_tasks(args.tasks)
+    if not tasks:
+        parser.error(f"no task matches {args.tasks!r}; known: {', '.join(t.id for t in TASKS)}")
+    return args, [MODELS[n] for n in names], tasks
+
+
+def main(argv: list[str] | None = None, *, runner=run_one, call_model=call_model_default,
+         ledger_path: Path = LEDGER_PATH, results_dir: Path = BENCH_RESULTS_DIR, input_fn=input) -> int:
+    if hasattr(sys.stdout, "reconfigure"):  # the table uses characters some code pages lack
+        sys.stdout.reconfigure(errors="replace")
+    args, specs, tasks = _parse(argv)
+    names = [s.name for s in specs]
+
+    ledger = Ledger(ledger_path)
+    try:
+        total = ledger.total()
+    except LedgerError as e:
+        print(e)
+        return 2
+    if total >= TOTAL_LIMIT_USD:
+        print(f"Spending limit reached: about ${total:.2f} used of the ${TOTAL_LIMIT_USD:.2f} app limit. "
+              "Raise TOTAL_LIMIT_USD in webpage_agent/config.py only if you've added credits on purpose.")
+        return 2
+
+    per_model = ", ".join(f"{n} {_money(ROUGH_COST_PER_RUN[n])}" for n in names)
+    if args.check_models:
+        print(f"Check {len(specs)} models with one tiny request each: about "
+              f"{_money(CHECK_COST_PER_MODEL * len(specs))}.")
+    else:
+        count = len(tasks) * len(specs) * args.repeat
+        rough = args.repeat * len(tasks) * sum(ROUGH_COST_PER_RUN[n] for n in names)
+        print(f"{count} runs ({len(tasks)} tasks × {len(specs)} models × {args.repeat} repeats). "
+              f"Rough cost: about {_money(rough)} ({per_model}). Cap: {_money(args.budget)}.")
+    if not args.yes:
+        try:
+            answer = input_fn("Start? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if answer not in ("y", "yes"):
+            print("Not started; nothing spent.")
+            return 0
+
+    if args.check_models:
+        try:
+            result = check_models(specs, ledger, call_model=call_model)
+        except (LedgerError, OSError) as e:
+            print(f"Stopped: could not record a call in the ledger ({type(e).__name__}: {e})")
+            return 1
+        except KeyboardInterrupt:
+            print("\nInterrupted.")
+            return 130
+        for name, outcome in result.items():
+            print(f"{name}: {outcome}")
+        return 0 if all(v == "accepted" for v in result.values()) else 1
+
+    rows: list[RunRow] = []
+    out_path = Path(results_dir) / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
+
+    def progress(row: RunRow) -> None:
+        verdict = "PASS" if row.passed else "FAIL"
+        print(f"[{len(rows)}/{count}] {row.model} {row.task} r{row.repeat}: {verdict} ({row.reason}) "
+              f"{_money(row.cost_usd)}", flush=True)
+
+    store, store_url = start_demo_server(port=0)
+    music, music_url = start_static_server(BENCH_SITES_DIR / "music", port=0)
+    code = 0
+    try:
+        run_bench(tasks, specs, args.repeat, args.budget, ledger,
+                  {"store": store_url, "music": music_url}, rows, out_path=out_path, runner=runner,
+                  on_row=progress)
+    except BenchStopped as e:
+        print(f"Stopped: {e}")
+        code = 1
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+        code = 130
+    finally:
+        for server in (store, music):
+            server.shutdown()
+            server.server_close()
+    print()
+    print(summarize(rows, names))
+    print(f"Results: {out_path}")
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

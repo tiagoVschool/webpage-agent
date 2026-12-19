@@ -3,6 +3,8 @@ import socket
 from dataclasses import asdict
 from types import SimpleNamespace
 
+import anthropic
+import httpx2
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from pytest import approx
@@ -338,3 +340,156 @@ def test_unreadable_ledger_stops_the_bench_before_any_call(tmp_path, demo_url, b
     assert (row.status, row.cost_usd, calls) == ("ledger_error", 0.0, [])
     assert "LedgerError" in message
     assert len(browsers) == 1 and browsers[0].closed
+
+
+# ---- summary table and the command ----
+
+def srow(model, task, *, passed=True, status="finished", cost=0.1, repeat=1, limit_hit=False,
+         tool_calls=10, seconds=5.0):
+    return RunRow(model=model, task=task, repeat=repeat, passed=passed, reason="ok", status=status,
+                  tool_calls=tool_calls, cost_usd=cost, seconds=seconds, limit_hit=limit_hit,
+                  questions=[], confirms=[], steps=[], narration=[])
+
+
+def test_summary_counts_only_complete_pairs():
+    rows = [srow("opus", "t1"), srow("opus", "t2"), srow("haiku", "t1")]
+    text = bench.summarize(rows, ["opus", "haiku"])
+    assert "Incomplete (not counted): t2 r1" in text
+    for model in ("opus", "haiku"):
+        line = next(line for line in text.splitlines() if line.startswith(model))
+        assert line.split()[1:3] == ["1", "1/1"]  # runs, passed: only t1 counts
+    assert not any(line.startswith("t2") for line in text.splitlines())
+
+
+def test_summary_numbers():
+    rows = [srow("opus", "t1", cost=0.10), srow("opus", "t2", cost=0.20, passed=False,
+                                                status="run_budget", limit_hit=True),
+            srow("opus", "t3", cost=0.30), srow("haiku", "t1", passed=False),
+            srow("haiku", "t2", passed=False), srow("haiku", "t3", passed=False)]
+    text = bench.summarize(rows, ["opus", "haiku"])
+    opus = next(line for line in text.splitlines() if line.startswith("opus"))
+    haiku = next(line for line in text.splitlines() if line.startswith("haiku"))
+    for expected in ("2/3", "67%", "$0.20", "$0.30"):
+        assert expected in opus
+    assert opus.split()[-5] == "1"  # hit a limit
+    assert "0/3" in haiku and "—" in haiku
+    assert "Incomplete" not in text
+
+
+def test_summary_grid_and_empty():
+    rows = [srow("opus", "t1"), srow("haiku", "t1", passed=False)]
+    text = bench.summarize(rows, ["opus", "haiku"])
+    grid = next(line for line in text.splitlines() if line.startswith("t1"))
+    assert "1/1" in grid and "0/1" in grid
+    assert "No runs" in bench.summarize([], ["opus"])
+
+
+def fake_ledger_ok(tmp_path):
+    return str(tmp_path / "usage.json")
+
+
+def run_main(tmp_path, argv, monkeypatch, *, answer="n", runner=None, call_model=None):
+    runner = runner or FakeRunner()
+    monkeypatch.setattr(bench, "start_demo_server", lambda port=0: (SimpleNamespace(
+        shutdown=lambda: None, server_close=lambda: None), "http://127.0.0.1:1"))
+    monkeypatch.setattr(bench, "start_static_server", lambda d, port=0: (SimpleNamespace(
+        shutdown=lambda: None, server_close=lambda: None), "http://127.0.0.1:2"))
+    code = bench.main(argv, runner=runner, call_model=call_model or (lambda p: 1 / 0),
+                      ledger_path=tmp_path / "usage.json", results_dir=tmp_path / "results",
+                      input_fn=lambda prompt: answer)
+    return code, runner
+
+
+@pytest.mark.parametrize("argv", [["--models", "nope"], ["--tasks", "nope"], ["--tasks", "nope*"],
+                                  ["--repeat", "0"], ["--budget", "0"], ["--models", ""]])
+def test_main_rejects_bad_arguments(tmp_path, monkeypatch, argv):
+    with pytest.raises(SystemExit) as e:
+        run_main(tmp_path, argv, monkeypatch)
+    assert e.value.code == 2
+
+
+def test_main_declined_spends_nothing(tmp_path, monkeypatch, capsys):
+    code, runner = run_main(tmp_path, ["--tasks", "store-eggs"], monkeypatch, answer="n")
+    assert code == 0 and runner.calls == []
+    assert Ledger(tmp_path / "usage.json").total() == 0
+    assert not (tmp_path / "results").exists()
+
+
+def test_main_estimate_line(tmp_path, monkeypatch, capsys):
+    run_main(tmp_path, ["--tasks", "store-eggs", "--repeat", "2", "--models", "opus,haiku"], monkeypatch)
+    out = capsys.readouterr().out
+    assert "4 runs (1 tasks × 2 models × 2 repeats)" in out
+    assert "about $0.19" in out and "Cap: $2.00" in out
+
+
+def test_main_task_prefix_and_run(tmp_path, monkeypatch, capsys):
+    code, runner = run_main(tmp_path, ["--tasks", "music-*", "--models", "haiku", "--yes"], monkeypatch)
+    ids = [c[0] for c in runner.calls]
+    assert code == 0 and ids and all(i.startswith("music-") for i in ids)
+    assert {c[2] for c in runner.calls} == {"http://127.0.0.1:2"}
+    out = capsys.readouterr().out
+    assert f"[1/{len(ids)}] haiku {ids[0]} r1: PASS (ok) $0.00" in out
+    assert "Results: " in out and list((tmp_path / "results").glob("*.jsonl"))
+
+
+def test_main_bench_stopped_prints_table_and_exits_1(tmp_path, monkeypatch, capsys):
+    def stopping(task, model, url, ledger, *, run_limit):
+        raise BenchStopped("ledger gone")
+    code, _ = run_main(tmp_path, ["--tasks", "store-eggs", "--models", "haiku", "--yes"], monkeypatch,
+                       runner=stopping)
+    assert code == 1 and "ledger gone" in capsys.readouterr().out
+
+
+def test_main_ctrl_c_prints_table_and_exits_130(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def interrupted(task, model, url, ledger, *, run_limit):
+        calls.append(task.id)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return make_row(task, model, 0.01)
+    code, _ = run_main(tmp_path, ["--tasks", "music-*", "--models", "haiku", "--yes"], monkeypatch,
+                       runner=interrupted)
+    out = capsys.readouterr().out
+    assert code == 130 and "Interrupted" in out and "Incomplete" not in out and "1/1" in out
+
+
+def test_main_ledger_checks(tmp_path, monkeypatch, capsys):
+    (tmp_path / "usage.json").write_text("not json", encoding="utf-8")
+    code, runner = run_main(tmp_path, ["--tasks", "store-eggs", "--yes"], monkeypatch)
+    assert code == 2 and runner.calls == []
+    (tmp_path / "usage.json").write_text(json.dumps({"total_usd": 20.0}), encoding="utf-8")
+    code, runner = run_main(tmp_path, ["--tasks", "store-eggs", "--yes"], monkeypatch)
+    assert code == 2 and runner.calls == []
+
+
+class FakeUsage:
+    input_tokens, output_tokens = 100, 10
+    cache_creation_input_tokens = cache_read_input_tokens = 0
+
+
+def accepting_call(params):
+    if params["model"] == MODELS["haiku"].id:
+        raise anthropic.BadRequestError("model not available", response=httpx2.Response(
+            400, request=httpx2.Request("POST", "http://x")), body=None)
+    return SimpleNamespace(usage=FakeUsage())
+
+
+def test_check_models(tmp_path):
+    ledger = Ledger(tmp_path / "usage.json")
+    result = bench.check_models(list(MODELS.values()), ledger, call_model=accepting_call)
+    assert result["opus"] == result["sonnet"] == "accepted"
+    assert "model not available" in result["haiku"]
+    assert ledger.total() == approx(100 * 4.00 / 1e6 + 10 * 20.00 / 1e6
+                                    + 100 * 2.00 / 1e6 + 10 * 10.00 / 1e6)
+
+
+def test_main_check_models(tmp_path, monkeypatch, capsys):
+    code, runner = run_main(tmp_path, ["--check-models", "--yes"], monkeypatch,
+                            call_model=accepting_call)
+    out = capsys.readouterr().out
+    assert code == 1 and runner.calls == []
+    assert "opus: accepted" in out and "haiku: " in out and "model not available" in out
+    code, _ = run_main(tmp_path, ["--check-models", "--models", "opus", "--yes"], monkeypatch,
+                       call_model=accepting_call)
+    assert code == 0
