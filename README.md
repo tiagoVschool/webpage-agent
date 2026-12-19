@@ -33,7 +33,7 @@ flowchart LR
 
 Every step is written to a local log (tool, element, result, site), without page text or anything you type.
 
-516 automated tests (371 in Python, 145 for the extension) cover the safety guards, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
+632 automated tests (487 in Python, 145 for the extension) cover the safety guards, the benchmark's task checks and runner, the page reader on test pages in headless Chromium (and through the extension's own page scripting, in Edge), the extension's handling of tabs and page commands, and the side panel. None of them call the API.
 
 ## Setup (Windows)
 
@@ -85,6 +85,36 @@ Terminal 2:
 ```
 
 The goal is optional; if you leave it out you are asked for it. Add `--headless` to run without a visible window; it also skips the "Press Enter to close the browser" pause at the end. When a run ends you see a summary, its status, the cost of the run, and the running total.
+
+## Benchmark
+
+The benchmark compares Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 on 15 fixed tasks. They run on two local test sites: the demo store and a music-app test site. Each run is scored pass or fail from the site's end state, not from what the agent says. The table shows success rate and cost per passed task for each model. No real site or account is used.
+
+Check first that the account accepts all three models. This sends one tiny request per model and costs about $0.03:
+
+```
+.venv\Scripts\python -m webpage_agent.bench --check-models
+```
+
+The first comparison:
+
+```
+.venv\Scripts\python -m webpage_agent.bench --repeat 3 --budget 7.50
+```
+
+Options:
+
+- `--models`: comma-separated, from `opus`, `sonnet`, `haiku`. Default: all three.
+- `--tasks`: comma-separated task ids; a trailing `*` matches a prefix, such as `music-*`. Default: all 15.
+- `--repeat`: how many times each model runs each task. Default: 1.
+- `--budget`: the most this invocation may spend, in dollars. Default: 2.00.
+- `--yes`: skip the confirmation.
+
+Before anything is spent it prints the number of runs and a rough cost, then asks `Start? [y/N]`. The budget is a cap for the whole invocation. Each run is also limited to 50 tool calls and $0.50. The benchmark's spend is written to the same ledger as the app's, so it counts toward the $20 limit.
+
+The table counts only tasks that every model finished, so a stopped benchmark never sets one model's easy tasks against another's hard ones. A run that hit the tool-call or dollar limit is not a pass; the table counts those in a separate `limit` column. Pairs left out because a model didn't run them are listed under the table.
+
+Each run adds one JSON line to a file in `bench_results\`. That folder is not committed.
 
 ## Chrome extension
 
