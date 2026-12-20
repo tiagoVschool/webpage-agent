@@ -4,10 +4,10 @@ from typing import Any, Callable
 
 import anthropic
 
-from .config import (BETAS, EFFORT, MAX_STEPS, MAX_TOKENS, MODEL, RUN_LIMIT_USD,
-                     TOTAL_LIMIT_USD)
+from .config import BETAS, EFFORT, MAX_STEPS, MAX_TOKENS, RUN_LIMIT_USD, TOTAL_LIMIT_USD
 from . import credentials
 from .ledger import Ledger, estimate_cost
+from .models import DEFAULT_MODEL, ModelSpec
 from .prompts import SYSTEM_PROMPT
 from .terminal import UserAbort, UserIO
 from .tools import TOOL_DEFINITIONS, ToolExecutor
@@ -25,16 +25,17 @@ class RunResult:
     tool_calls: int
 
 
-def build_request(messages: list[dict]) -> dict:
+def build_request(messages: list[dict], model: ModelSpec = DEFAULT_MODEL) -> dict:
     return {
-        "model": MODEL, "max_tokens": MAX_TOKENS,
+        "model": model.id, "max_tokens": MAX_TOKENS,
         "system": [{"type": "text", "text": SYSTEM_PROMPT}],
         "tools": TOOL_DEFINITIONS, "messages": messages,
         "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
-        "thinking": {"type": "adaptive", "display": "updates"},
+        "thinking": {"type": "adaptive", "display": model.thinking_display},
         "output_config": {"effort": EFFORT},
         "cache_control": {"type": "ephemeral"},
-        "betas": BETAS,
+        "betas": [b for b in BETAS if model.thinking_display == "updates"
+                  or not b.startswith("thinking-display-updates")],
         "context_management": {"edits": [{
             "type": "clear_tool_uses_20250919",
             "trigger": {"type": "input_tokens", "value": 60000},
@@ -61,7 +62,8 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
               *, call_model: Callable[[dict], Any] = call_model_default,
               max_steps: int = MAX_STEPS, run_limit: float = RUN_LIMIT_USD,
               total_limit: float = TOTAL_LIMIT_USD,
-              on_cost: Callable[[float, float], None] | None = None) -> RunResult:
+              on_cost: Callable[[float, float], None] | None = None,
+              model: ModelSpec = DEFAULT_MODEL) -> RunResult:
     cost = 0.0
     tool_calls = 0
 
@@ -80,8 +82,8 @@ def run_agent(goal: str, start_url: str, executor: ToolExecutor, io: UserIO, led
                 return done("run_budget", "The spending limit for this run has been reached.")
             if ledger.total() >= total_limit:
                 return done("total_budget", "The total spending limit has been reached.")
-            response = call_model(build_request(messages))
-            step_cost = estimate_cost(response.usage)
+            response = call_model(build_request(messages, model))
+            step_cost = estimate_cost(response.usage, model)
             ledger.add(step_cost)
             cost += step_cost
             if on_cost:

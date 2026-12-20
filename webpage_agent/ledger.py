@@ -4,7 +4,7 @@ import math
 import os
 from pathlib import Path
 
-from webpage_agent.config import PRICES_PER_MTOK
+from webpage_agent.models import DEFAULT_MODEL, ModelSpec
 
 _FIELDS = {
     "input_tokens": "input",
@@ -18,12 +18,16 @@ class LedgerError(Exception):
     pass
 
 
-def estimate_cost(usage) -> float:
+def estimate_cost(usage, model: ModelSpec = DEFAULT_MODEL) -> float:
     """Estimated USD cost of one API response's usage; missing/None counts as 0."""
-    return sum(
-        (getattr(usage, attr, 0) or 0) * PRICES_PER_MTOK[price] / 1_000_000
-        for attr, price in _FIELDS.items()
-    )
+    counts = {attr: getattr(usage, attr, 0) or 0 for attr in _FIELDS}
+    prices = model.prices
+    if model.long_prompt_over is not None and model.long_prices is not None:
+        prompt = sum(counts[a] for a in ("input_tokens", "cache_creation_input_tokens",
+                                         "cache_read_input_tokens"))
+        if prompt > model.long_prompt_over:
+            prices = model.long_prices
+    return sum(counts[attr] * prices[price] / 1_000_000 for attr, price in _FIELDS.items())
 
 
 class Ledger:
