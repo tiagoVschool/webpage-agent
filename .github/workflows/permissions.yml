@@ -1,0 +1,33 @@
+name: Extension permissions
+
+# Fails when a pull request changes what the extension may do, until a person adds the
+# permissions-approved label. Label changes rerun only this check.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  diff:
+    name: Permission diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Compare with the base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'permissions-approved') }}
+        run: |
+          base="$RUNNER_TEMP/base-manifest.json"
+          git show "origin/$BASE_REF:extension/manifest.json" > "$base" 2>/dev/null || echo '{}' > "$base"
+          flags=()
+          if [ "$APPROVED" = "true" ]; then flags+=(--approved); fi
+          node extension/tools/permission_diff.mjs "$base" extension/manifest.json "${flags[@]}"
