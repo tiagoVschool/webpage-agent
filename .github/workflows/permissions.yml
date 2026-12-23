@@ -1,31 +1,42 @@
 name: Extension permissions
 
-# Fails when a pull request changes what the extension may do, until a person adds the
-# permissions-approved label after the pull request's latest commit.
+# Sets the commit status "extension-permissions" on each pull request's latest commit:
+# success when what the extension may do doesn't change, or when a maintainer approved that
+# exact commit by commenting "/approve-permissions <full commit SHA>"; failure otherwise.
 #
-# pull_request_target runs this file and the checker from the base branch, so a pull request
-# can't edit the check that judges it. The pull request's manifest is only read as data.
-# Never check out or run the pull request's code here: this job holds a write token.
+# Both triggers run this file and the gate from the base branch, so a pull request can't edit
+# the check that judges it. The gate reads the pull request's live state rather than the event,
+# so event order and cancelled runs can't approve a commit. Fork pull requests can't write
+# commit statuses, so they can't fake this one.
+# Never check out or run the pull request's code here: this job can write statuses.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created, edited, deleted]
 
 permissions:
   contents: read
 
-concurrency:
-  group: extension-permissions-${{ github.event.pull_request.number }}
-
 jobs:
-  diff:
-    name: Permission diff
+  gate:
+    name: Permission gate
+    # Every pull request event, and comments on pull requests that could add or remove an approval.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.action != 'created' || contains(github.event.comment.body, '/approve-permissions')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: extension-permissions-${{ github.event.pull_request.number || github.event.issue.number }}
     permissions:
       contents: read
-      pull-requests: write # only to remove an approval that new commits made stale
+      pull-requests: read
+      issues: read
+      statuses: write
     steps:
-      # The base branch, so the checker that runs is one that was already reviewed.
+      # The base branch, so the gate that runs is one that was already reviewed.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -33,25 +44,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: New commits cancel an earlier approval
-        if: (github.event.action == 'synchronize' || github.event.action == 'reopened') && contains(github.event.pull_request.labels.*.name, 'permissions-approved')
+      - name: Set the status from the pull request's live state
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr edit "$PR_URL" --remove-label permissions-approved
-      # The repository is public, so this fetch needs no token.
-      - name: Fetch the pull request's commits, as data
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: git fetch --no-tags origin "+refs/pull/$PR_NUMBER/head:refs/remotes/pull/head"
-      - name: Compare the pull request's manifest with its merge base
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          APPROVED: ${{ github.event.action != 'synchronize' && github.event.action != 'reopened' && contains(github.event.pull_request.labels.*.name, 'permissions-approved') }}
-        run: |
-          merge_base=$(git merge-base HEAD "$HEAD_SHA")
-          git show "$merge_base:extension/manifest.json" > "$RUNNER_TEMP/base.json" 2>/dev/null || echo '{}' > "$RUNNER_TEMP/base.json"
-          git show "$HEAD_SHA:extension/manifest.json" > "$RUNNER_TEMP/head.json" 2>/dev/null || echo '{}' > "$RUNNER_TEMP/head.json"
-          flags=()
-          if [ "$APPROVED" = "true" ]; then flags+=(--approved); fi
-          node extension/tools/permission_diff.mjs "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" "${flags[@]}"
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: node extension/tools/permission_gate.mjs "$REPO" "$PR_NUMBER"

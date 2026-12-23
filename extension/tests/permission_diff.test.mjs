@@ -10,7 +10,6 @@ import { diffPermissions, WATCHED } from "../tools/permission_diff.mjs";
 const manifest = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
 const tool = fileURLToPath(new URL("../tools/permission_diff.mjs", import.meta.url));
 const withChanges = (changes) => ({ ...structuredClone(manifest), ...changes });
-const plusCookies = () => withChanges({ permissions: [...manifest.permissions, "cookies"] });
 
 test("no change: the real manifest against a copy of itself", () => {
   assert.deepEqual(diffPermissions(manifest, structuredClone(manifest)), []);
@@ -57,7 +56,7 @@ test("a changed extension key (which changes the extension ID) is flagged", () =
   assert.match(change, /^~ key: /);
 });
 
-function run(base, head, ...flags) {
+function run(base, head) {
   const dir = mkdtempSync(join(tmpdir(), "permission-diff-"));
   try {
     const paths = [["base.json", base], ["head.json", head]].map(([name, data]) => {
@@ -65,8 +64,7 @@ function run(base, head, ...flags) {
       writeFileSync(path, typeof data === "string" ? data : JSON.stringify(data));
       return path;
     });
-    return spawnSync(process.execPath, [tool, ...paths, ...flags],
-      { encoding: "utf8", env: { ...process.env, GITHUB_STEP_SUMMARY: "" } });
+    return spawnSync(process.execPath, [tool, ...paths], { encoding: "utf8" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -78,17 +76,11 @@ test("CLI: exit 0 when nothing changed", () => {
   assert.match(r.stdout, /unchanged/);
 });
 
-test("CLI: exit 1 for an unapproved change, saying how to approve it", () => {
-  const r = run(manifest, plusCookies());
+test("CLI: exit 1 for a change, listing it and saying how it gets approved", () => {
+  const r = run(manifest, withChanges({ permissions: [...manifest.permissions, "cookies"] }));
   assert.equal(r.status, 1);
   assert.match(r.stdout, /\+ permissions: cookies/);
-  assert.match(r.stdout, /permissions-approved/);
-});
-
-test("CLI: exit 0 for an approved change, still listing it", () => {
-  const r = run(manifest, plusCookies(), "--approved");
-  assert.equal(r.status, 0);
-  assert.match(r.stdout, /\+ permissions: cookies/);
+  assert.match(r.stdout, /\/approve-permissions/);
 });
 
 test("CLI: exit 2 for a manifest that isn't JSON", () => {

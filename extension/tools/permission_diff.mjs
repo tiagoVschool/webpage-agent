@@ -1,7 +1,8 @@
-// Flags pull requests that change what the extension may do.
-// Usage: node extension/tools/permission_diff.mjs BASE_MANIFEST HEAD_MANIFEST [--approved]
-// Exit 0: nothing changed, or the change is approved. Exit 1: an unapproved change. Exit 2: bad input.
-import { appendFileSync, readFileSync } from "node:fs";
+// Lists changes to what the extension may do between two manifests.
+// Usage: node extension/tools/permission_diff.mjs BASE_MANIFEST HEAD_MANIFEST
+// Exit 0: no change. Exit 1: a change, listed. Exit 2: bad input.
+// In CI, permission_gate.mjs uses diffPermissions to set the extension-permissions status.
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 // Manifest keys that widen what the extension can reach, or change who can talk to it.
@@ -55,35 +56,26 @@ export function diffPermissions(base, head) {
   return changes;
 }
 
-export function main(argv, summaryFile = process.env.GITHUB_STEP_SUMMARY) {
-  const files = argv.filter((a) => !a.startsWith("--"));
-  if (files.length !== 2) {
-    console.log("usage: node extension/tools/permission_diff.mjs BASE_MANIFEST HEAD_MANIFEST [--approved]");
+export function main(argv) {
+  if (argv.length !== 2) {
+    console.log("usage: node extension/tools/permission_diff.mjs BASE_MANIFEST HEAD_MANIFEST");
     return 2;
   }
   let base, head;
   try {
-    [base, head] = files.map((f) => JSON.parse(readFileSync(f, "utf8")));
+    [base, head] = argv.map((f) => JSON.parse(readFileSync(f, "utf8")));
   } catch (err) {
     console.log(`Can't read a manifest: ${err.message}`);
     return 2;
   }
   const changes = diffPermissions(base, head);
-  const approved = argv.includes("--approved");
-  const list = "```diff\n" + changes.join("\n") + "\n```";
-  let report;
   if (changes.length === 0) {
-    report = "Extension permissions are unchanged.";
-  } else if (approved) {
-    report = `Extension permissions changed, approved with the permissions-approved label:\n\n${list}`;
-  } else {
-    report = `Extension permissions changed:\n\n${list}\n\nA person has to review this. If the change is intended, ` +
-      "add the label permissions-approved to the pull request, and this check runs again. " +
-      "New commits remove the label, so add it again after reviewing them.";
+    console.log("Extension permissions are unchanged.");
+    return 0;
   }
-  console.log(report);
-  if (summaryFile) appendFileSync(summaryFile, report + "\n");
-  return changes.length > 0 && !approved ? 1 : 0;
+  console.log("Extension permissions changed:\n\n```diff\n" + changes.join("\n") + "\n```\n\n" +
+    "On a pull request, a maintainer approves this for one commit by commenting /approve-permissions <full commit SHA>.");
+  return 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
