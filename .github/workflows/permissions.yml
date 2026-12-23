@@ -1,0 +1,55 @@
+name: Extension permissions
+
+# Sets the commit status "extension-permissions/<base branch>" on each pull request's latest
+# commit: success when what the extension may do doesn't change against the base, or when a
+# maintainer approved that exact commit by commenting "/approve-permissions <full commit SHA>";
+# failure otherwise. It runs again when the base branch changes ("edited").
+#
+# Both triggers run this file and the gate from the base branch, so a pull request can't edit
+# the check that judges it. The gate reads the pull request's live state rather than the event,
+# so event order and cancelled runs can't approve a commit. Fork pull requests can't write
+# commit statuses, so they can't fake this one.
+# Never check out or run the pull request's code here: this job can write statuses.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Permission gate
+    # Every pull request event, and maintainers' comments on pull requests that could add or remove
+    # an approval. Other people's comments can't approve anything, so they don't start a run.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+       (github.event.action != 'created' || contains(github.event.comment.body, '/approve-permissions')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: extension-permissions-${{ github.event.pull_request.number || github.event.issue.number }}
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      statuses: write
+    steps:
+      # The base branch, so the gate that runs is one that was already reviewed.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Set the status from the pull request's live state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: node extension/tools/permission_gate.mjs "$REPO" "$PR_NUMBER"
