@@ -77,7 +77,22 @@ test("main: a change nobody approved sets a failure status on the head commit", 
   const [call] = f.posted();
   assert.ok(call.includes(`repos/o/r/statuses/${SHA}`));
   assert.ok(call.includes("state=failure"));
-  assert.ok(call.includes(`context=${CONTEXT}`));
+  assert.ok(call.includes(`context=${CONTEXT}/main`));
+});
+
+test("main: the status names the base branch, so a result against another base can't satisfy main's rule", () => {
+  const f = fake({ pr: { state: "open", head: { sha: SHA }, base: { ref: "release" } }, manifests: after,
+    comments: [byOwner(`/approve-permissions ${SHA}`)] });
+  assert.equal(main(["o/r", "7"], opts(f)), 0);
+  const [call] = f.posted();
+  assert.ok(call.includes(`context=${CONTEXT}/release`));
+  assert.ok(!call.includes(`context=${CONTEXT}/main`));
+});
+
+test("main: a pull request without a base branch sets no status", () => {
+  const f = fake({ pr: { state: "open", head: { sha: SHA }, base: {} }, manifests: after });
+  assert.throws(() => main(["o/r", "7"], opts(f)));
+  assert.equal(f.posted().length, 0);
 });
 
 test("main: an approval of the head commit sets success", () => {

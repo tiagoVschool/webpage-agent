@@ -1,6 +1,8 @@
-// Sets the "extension-permissions" commit status on a pull request's latest commit.
+// Sets the "extension-permissions/<base branch>" commit status on a pull request's latest commit.
 // Usage: node extension/tools/permission_gate.mjs OWNER/REPO PR_NUMBER
 //
+// Statuses belong to a commit, not a pull request, so the status name includes the base branch:
+// a result against one base can't satisfy another base's branch rule.
 // Runs in CI from the base branch (see .github/workflows/permissions.yml). It reads the pull
 // request's manifest as data and never runs its code. It decides from the pull request's live
 // state, not from the event that started it, so event order and cancelled runs can't approve
@@ -50,6 +52,8 @@ export function main(argv, { run = runCommand, env = process.env, log = console.
   }
   const sha = pr.head.sha;
   if (!FULL_SHA.test(sha)) throw new Error(`unexpected head SHA: ${sha}`);
+  if (typeof pr.base?.ref !== "string" || pr.base.ref === "") throw new Error("pull request has no base branch");
+  const context = `${CONTEXT}/${pr.base.ref}`;
 
   const exists = (spec) => {
     try {
@@ -76,10 +80,10 @@ export function main(argv, { run = runCommand, env = process.env, log = console.
     ? ["-f", `target_url=${env.GITHUB_SERVER_URL}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`]
     : [];
   run("gh", ["api", "--method", "POST", `repos/${repo}/statuses/${sha}`, "-f", `state=${state}`,
-    "-f", `context=${CONTEXT}`, "-f", `description=${description.slice(0, 140)}`, ...target]);
+    "-f", `context=${context}`, "-f", `description=${description.slice(0, 140)}`, ...target]);
 
   const list = changes.length ? "\n\n```diff\n" + changes.join("\n") + "\n```" : "";
-  const report = `${CONTEXT}: ${state} on ${sha.slice(0, 12)}. ${description}${list}`;
+  const report = `${context}: ${state} on ${sha.slice(0, 12)}. ${description}${list}`;
   log(report);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, report + "\n");
   return state === "success" ? 0 : 1;
