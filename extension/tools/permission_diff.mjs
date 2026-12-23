@@ -78,7 +78,8 @@ export function main(argv, summaryFile = process.env.GITHUB_STEP_SUMMARY) {
     report = `Extension permissions changed, approved with the permissions-approved label:\n\n${list}`;
   } else {
     report = `Extension permissions changed:\n\n${list}\n\nA person has to review this. If the change is intended, ` +
-      "add the label permissions-approved to the pull request, and this check runs again.";
+      "add the label permissions-approved to the pull request, and this check runs again. " +
+      "New commits remove the label, so add it again after reviewing them.";
   }
   console.log(report);
   if (summaryFile) appendFileSync(summaryFile, report + "\n");
